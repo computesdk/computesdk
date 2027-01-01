@@ -35,7 +35,8 @@ describe('pethost lifecycle', () => {
     const info = await created.getInfo();
     expect(info.status).toBe('running');
     expect(info.metadata?.size).toBe('SMALL');
-    expect(info.timeout).toBe(600_000);
+    expect(info.timeout).toBe(0);
+    expect(info.metadata?.lifecycle).toMatchObject({ deleteAfterIdleSeconds: 600 });
     expect((await created.runCommand('nproc; echo "$GREETING"; echo "$NATIVE"')).stdout).toBe('2\nhello there\nkept\n');
 
     expect((await provider.instances.getById(created.instanceId))?.instanceId).toBe(created.instanceId);

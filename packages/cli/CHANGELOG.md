@@ -1,5 +1,184 @@
 # @computesdk/cli
 
+## 2.8.9
+
+### Patch Changes
+
+- 24ff1e6: Sizes take either spelling everywhere, in any case: a size class (`lg`) and its platform name (`large`) are the same size.
+
+  - `sizeClass: 'large'` is `sizeClass: 'lg'`, and adapters and size resolvers still only see `lg`. New exports: `INSTANCE_SIZE_NAMES` and `canonicalInstanceSizeClass`.
+  - The hosted `platform()` provider takes `size: 'lg'` as well as `size: 'large'`, and gains the missing `xsmall`. It now also takes `sizeClass`, sent as the platform `size`.
+  - The CLI's `--size` (create, route, move, resize) and `--cap` take either spelling and send the platform name. Their help lists both spellings and says that a Mac with no size gets each provider's smallest Mac, not `medium`.
+
+- Updated dependencies [24ff1e6]
+  - computesdk@4.2.9
+  - @computesdk/platform@0.2.38
+
+## 2.8.8
+
+### Patch Changes
+
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+  - computesdk@4.2.8
+  - @computesdk/platform@0.2.37
+
+## 2.8.7
+
+### Patch Changes
+
+- Updated dependencies [b78ab4f]
+  - computesdk@4.2.7
+  - @computesdk/platform@0.2.36
+
+## 2.8.6
+
+### Patch Changes
+
+- 93b483c: Daytona and Namespace boot macOS through the standard `os` option. Daytona creates Macs with `createMacos` from `base-macos` (or a captured macOS image named as `templateId`) on Macs the organization reserves, sized `lg`, `xl` and `2xl` in Mac cores, always with an explicit lifetime; a create with no reserved Mac free fails naming Daytona's code (`NO_FREE_SLOT`, `NO_ACTIVE_RESERVATION`, …). Namespace boots bare Apple silicon Macs with no container, sized `lg` (6x14), `xl` (12x28) and `2xl` (16x56), runs commands on the Mac through `/bin/sh` with a usable `PATH`, keeps create-time envs in `~/.computesdk/env`, and refuses the Linux container's options on a Mac. Both declare `os` in `./metadata`, and their size resolvers read `os: 'macos'` so metadata callers get Mac shapes. `applyOsPatch` merges nested native OS options (Namespace's `instanceOptions.shape.os`) beside a caller's own instead of refusing them. The CLI's `--os` help describes Mac sizes.
+- Updated dependencies [93b483c]
+  - computesdk@4.2.6
+  - @computesdk/platform@0.2.35
+
+## 2.8.5
+
+### Patch Changes
+
+- Updated dependencies [2986d38]
+  - computesdk@4.2.5
+  - @computesdk/platform@0.2.34
+
+## 2.8.4
+
+### Patch Changes
+
+- ebfa1a0: Add the standard `os` create option (`linux` or `macos`) and the `provider.os` declaration. Adapters boot Linux unless they declare otherwise; Tuist declares Linux and macOS (`os: 'macos'` sets `platform: 'darwin'`) and Offstage declares macOS only. The OS is resolved before the size, `compute` skips providers that cannot boot it, and the hosted platform forwards it. Tuist and Offstage gain `./metadata` entry points; Tuist now declares `getExpiresAt` and its command limit, without which it could not be constructed. The CLI takes `--os` on `create`, `run` and `route`, and `sandboxes settings set --os` sets the org's Sandboxes OS rule (what a create that names no OS boots), which `sandboxes settings` shows.
+- Updated dependencies [ebfa1a0]
+  - computesdk@4.2.4
+  - @computesdk/platform@0.2.33
+
+## 2.8.3
+
+### Patch Changes
+
+- 91aa6ad: Add sandbox post-boot operations to `@computesdk/cli`: `compute restart`, `compute move`, `compute resize`, per-sandbox `compute connections get|set`, and `compute backups list|schedule|create` (all available both at top level and under `compute instances`).
+- Updated dependencies [67caf06]
+  - computesdk@4.2.3
+  - @computesdk/platform@0.2.32
+
+## 2.8.2
+
+### Patch Changes
+
+- Updated dependencies [93c4a41]
+  - computesdk@4.2.2
+  - @computesdk/platform@0.2.31
+
+## 2.8.1
+
+### Patch Changes
+
+- 042a9e6: Fix `--org <slug>` flag handling on `compute templates` and `compute connections` (and their `compute instances` aliases) so `--org` works both before and after subcommands without being silently dropped.
+- 24f2d0e: Add sandbox compose options (`template`, `modules`, `connections`, `repos`, `prompt`, `setupScript`) to the platform SDK and `compute new` / `compute instances create`, and add `templates` (CRUD + `build`) and `connections` commands under both `compute instances` and top-level `compute`.
+- Updated dependencies [24f2d0e]
+  - computesdk@4.2.1
+  - @computesdk/platform@0.2.30
+
+## 2.8.0
+
+### Minor Changes
+
+- 1d795be: Sandbox groups: create N sandboxes together and get them back once all are ready.
+
+  - SDK: `compute.instances.createMany({ count, spares, readyTimeoutMs, deadlineMs, maxAttempts, ...createOptions })` creates a group through the ComputeSDK platform router (`POST /api/v1/sandboxes/groups`), waits until it is ready, and returns ordinary instance handles plus `release()`. `spares` starts extras and keeps the first `count` ready; with `deadlineMs`, slow and failed creates are replaced until then. A group with nothing ready throws `InstanceGroupError` with the reason. Other providers refuse `createMany`.
+  - CLI: `compute new --count N [--spares --ready-timeout --deadline --max-attempts]` creates a group and prints the ready sandbox IDs (`-q` prints only the IDs); `compute sandboxes group <id> [--wait | --release]` reads, waits for, or releases one.
+
+### Patch Changes
+
+- Updated dependencies [1d795be]
+  - computesdk@4.2.0
+  - @computesdk/platform@0.2.29
+
+## 2.7.19
+
+### Patch Changes
+
+- c742c3c: `extendLifetime(ms)` now moves an instance's deadline `ms` later on every adapter: a sandbox due at 3pm, extended by 1h, is due at 4pm. Before, some adapters set the deadline to now + ms (which could shorten it) and others only lengthened it to now + ms.
+
+  - New `instance.getExpiresAt()`: the current deadline, read fresh from the provider (`null` when there is none). Every adapter with `extendLifetime` has it, and the factory refuses one without it, so a caller can bring a deadline to a target by extending `target - getExpiresAt()`.
+  - Adapters read the current deadline fresh at extend time and never add a deadline to a sandbox that has none. beam, isorun, run-cloud and sandbox0 can't report or move their deadline by an amount, so they no longer offer `extendLifetime`.
+  - The platform provider adds to the sandbox's current timeout, so paused time no longer inflates an extension, and gains `pause()`/`resume()` and the `requirePause` create option.
+  - Adapters with plan-dependent limits take an optional `lifetimePlan` config; with it, `minLifetimeMs` is checked against that plan's limit instead of the lowest one. New core helpers `lifetimeForPlan` and `extendFromNowMs`.
+  - CLI: `sandboxes extend --for` adds to the timeout; `--timeout-ms` is validated (and accepts `2h`) and must cover `--min-lifetime`.
+  - Removed unused `extensionBasis`, the never-thrown `exceeds` error code and `lifetimeCeilingMs`.
+
+- Updated dependencies [c742c3c]
+  - computesdk@4.1.40
+  - @computesdk/platform@0.2.28
+
+## 2.7.18
+
+### Patch Changes
+
+- Updated dependencies [8f589e5]
+- Updated dependencies [70490b6]
+- Updated dependencies [ff04748]
+  - computesdk@4.1.39
+  - @computesdk/platform@0.2.27
+
+## 2.7.17
+
+### Patch Changes
+
+- 34e2008: Add sandbox pause and resume to the CLI. `compute instances pause [id]` and `compute instances resume [id]` pause a running instance (no compute billed, timeout stopped) and bring it back. `--pause files|memory` on `new`, `create`, `run` and `route` places only on providers that can pause, and `compute {instances,actions} settings set --pause files|memory|none` sets the org's routing rule, which `settings` shows. `get` and `list` show a paused instance, `list --status paused` filters to them, and `extend --for` counts running time, so paused time no longer shortens an extension. `SandboxSummary` gains the optional `pausedAt`, `pausedMs` and `pausedStorageUsd` fields.
+- Updated dependencies [34e2008]
+  - computesdk@4.1.38
+  - @computesdk/platform@0.2.26
+
+## 2.7.16
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/platform@0.2.25
+
+## 2.7.15
+
+### Patch Changes
+
+- 530537c: Add sandbox lifetimes to the CLI. `compute instances extend [id] --for 2h | --to 6h` keeps a running instance alive longer. `--min-lifetime <duration>` on `new`, `create`, `run` and `route` places only on providers that keep a sandbox running that long. `compute {instances,actions} settings set --min-lifetime <duration|none>` sets the org's routing rule, and `settings` shows it. `settings` also labels the promo pool's `free` strategy, and `route` prints the hold's duration as `72h` instead of raw ms.
+
+## 2.7.14
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/platform@0.2.24
+
+## 2.7.13
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/platform@0.2.23
+
+## 2.7.12
+
+### Patch Changes
+
+- 23afe8c: Add `compute byok concurrency set|clear` to set the most sandboxes an org runs on its own provider key at once, and show the limit and live count in `compute byok show`. A full key routes creates to the next provider instead of failing.
+
+## 2.7.11
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/platform@0.2.22
+
 ## 2.7.10
 
 ### Patch Changes

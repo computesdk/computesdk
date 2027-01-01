@@ -9,6 +9,7 @@ runProviderTestSuite({
   supportsFilesystem: true,
   supportsStreaming: true,
   supportsProcesses: false,
+  supportsPauseResume: true,
   ports: [3000],
   timeout: 60000,
   skipIntegration: process.env.LIZARD_LIVE_TESTS !== '1',

@@ -84,7 +84,7 @@ interface CocoonstackConfig {
 | `xlarge` | 4 | 8 GB |
 | `2xlarge` | 8 | 16 GB |
 
-- `timeout` (milliseconds) becomes the claim lease, capped at 24 hours.
+- `timeout` (milliseconds) becomes the claim lease, sent as given (sandboxd caps a lease at 24 hours).
 
 A claim is served from the node's warm pool for `(template, net, size)`; a request outside the configured pools cold-boots the template, which takes longer.
 
@@ -94,6 +94,10 @@ A claim is served from the node's warm pool for `(template, net, size)`; a reque
 - ✅ **Filesystem Operations** - shell-backed `readFile`, `writeFile`, `mkdir`, `readdir`, `exists`, `remove`
 - ✅ **Preview URLs** - `getUrl` mints a signed preview URL when the node has a preview listener
 - ✅ **Listing** - `list` and `getById` read the node's sandbox index
+
+## Lifetime
+
+The node reaps a sandbox when its claim lease runs out: 5 minutes by default (`ttlSeconds`), 24 hours at most. A lease cannot be lengthened, so `extendLifetime` is not available.
 
 ## Limitations
 

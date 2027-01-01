@@ -153,7 +153,8 @@ function buildProxyParams(proxy: ProxyConfig): AnchorProxyConfig {
  * Map ComputeSDK session options to Anchor Browser create-session params.
  * `stealth: true` with a proxy also turns on Anchor's CAPTCHA solver (the
  * solver needs an active proxy), `proxies: true` maps to a US Anchor proxy,
- * and the provider's `hardware` config is sent on every session.
+ * `keepAlive: true` turns off Anchor's idle timeout, and the provider's
+ * `hardware` config is sent on every session.
  */
 function mapSessionOptions(options?: CreateBrowserSessionOptions, hardware?: AnchorBrowserConfig['hardware']): SessionCreateRequestSchema {
   const params: SessionCreateRequestSchema = {};
@@ -181,6 +182,12 @@ function mapSessionOptions(options?: CreateBrowserSessionOptions, hardware?: Anc
   // Anchor only accepts a session timeout (max_duration) in minutes.
   if (options.timeout !== undefined) {
     session.timeout = { max_duration: Math.max(1, Math.ceil(options.timeout / 60)) };
+  }
+  // Anchor ends a session once it has had no connection for its idle timeout
+  // (5 minutes by default). With `keepAlive` that timer is turned off (-1), so
+  // a disconnected session stays resumable until its max_duration.
+  if (options.keepAlive === true) {
+    session.timeout = { ...session.timeout, idle_timeout: -1 };
   }
   if (options.userMetadata) {
     session.tags = Object.entries(options.userMetadata).map(([k, v]) => `${k}:${v}`);

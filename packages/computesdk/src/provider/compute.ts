@@ -7,6 +7,7 @@
 
 import type { Provider } from './types';
 import { assertInstanceSizeSupported } from '../sizes';
+import { assertGpuSupported } from '../gpus';
 import { assertRegionSupported } from '../regions';
 
 /**
@@ -68,6 +69,7 @@ export function createCompute<TInstance = any>(
   const instances: Provider<TInstance>['instances'] = {
     create: async options => {
       assertInstanceSizeSupported(provider, options);
+      assertGpuSupported(provider, options);
       assertRegionSupported(provider, options);
       return provider.instances.create(options);
     },

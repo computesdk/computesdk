@@ -50,12 +50,13 @@ const compute = boxlite({
 // Create a sandbox with 4 vCPU / 8 GiB
 const sandbox = await compute.instances.create({ sizeClass: 'lg' });
 
-// Run a command
-const result = await sandbox.runCommand('echo "Hello from BoxLite!"');
-console.log(result.stdout);
-
-// Clean up
-await sandbox.destroy();
+try {
+  // Run a command
+  const result = await sandbox.runCommand('echo "Hello from BoxLite!"');
+  console.log(result.stdout);
+} finally {
+  await sandbox.destroy();
+}
 ```
 
 ### Configuration Options

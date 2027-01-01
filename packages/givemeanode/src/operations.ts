@@ -862,7 +862,8 @@ export async function sandboxInfo(sandbox: SandboxHandle): Promise<{
     // the sandbox is gone, not that the read was stale.
     status: found ? 'running' : 'stopped',
     createdAt: found?.createdAt ?? sandbox.createdAt,
-    timeout: DEFAULT_TIMEOUT_MS,
+    // No lifetime: a sandbox runs until it is deleted (givemeanodeLifetime).
+    timeout: 0,
     metadata: { ...sandbox.metadata, ...(found?.metadata ?? {}) },
   }
 }

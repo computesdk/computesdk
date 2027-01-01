@@ -101,6 +101,15 @@ describe('render provider', () => {
     files.clear();
   });
 
+  it("declares an unbounded lifetime with Render's 24 hour default, not extendable", () => {
+    expect(render(config).sandbox.lifetime).toEqual({ unbounded: true, defaultMs: 86_400_000, extendable: false });
+  });
+
+  it('sends a timeout past 30 days as no runtime limit (0), never a shorter one', () => {
+    expect(createInput(config, { timeout: 30 * 86_400_000 }).timeoutSeconds).toBe(30 * 86400);
+    expect(createInput(config, { timeout: 30 * 86_400_000 + 1000 }).timeoutSeconds).toBe(0);
+  });
+
   it('requires an API key and workspace ID', async () => {
     const env = { key: process.env.RENDER_API_KEY, ws: process.env.RENDER_WORKSPACE_ID };
     delete process.env.RENDER_API_KEY;

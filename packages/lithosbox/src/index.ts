@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto'
 import http from 'node:http'
 import https from 'node:https'
 
-import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider'
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, lifetimeSeconds, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider'
 
 import type {
   CommandResult,
@@ -24,23 +24,11 @@ import type {
   InstanceInfo,
   RunCommandOptions,
 } from '@computesdk/provider'
+import { lithosboxLifetime, lithosboxCommandLimit, LITHOSBOX_MAX_TIMEOUT_MS, lithosboxMetadata, lithosboxSizes, lithosboxPauseCapabilities, lithosboxSnapshotCapabilities } from './metadata'
+import type { LithosBoxConfig } from './metadata'
 
-export interface LithosBoxConfig {
-  /** API key. Falls back to `LITHOSBOX_API_KEY`, then `LITHOSBOX_TOKEN`. */
-  apiKey?: string
-  /** API base URL. Falls back to `LITHOSBOX_API_URL`, then the public API. */
-  apiUrl?: string
-  /** Default image for creates that name none. Omit to use the default sandbox. */
-  image?: string
-  /**
-   * Default sandbox lifetime in milliseconds: the platform deletes the sandbox
-   * once this long has passed since creation, even if `destroy()` never runs.
-   * A create's own `timeout` wins. 0 = no lifetime.
-   */
-  timeout?: number
-  /** How long a create waits for a first-time image build, in milliseconds (default 15 minutes). */
-  templateWaitMs?: number
-}
+export { lithosboxMetadata }
+export type { LithosBoxConfig }
 
 /** The sandbox object this provider hands back. */
 export interface LithosBoxSandbox {
@@ -488,25 +476,11 @@ function toVolume(v: VolumeDocument) {
 
 export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, LithosBoxSnapshot>({
   name: 'lithosbox',
-  sizes: (_config, profile, options) => {
-    const native = options as Record<string, unknown> | undefined
-    if (native?.cpus !== undefined || native?.memoryMb !== undefined || native?.memory_mb !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native LithosBox cpus/memoryMb')
-    }
-    if (options?.snapshotId !== undefined || options?.templateId !== undefined) {
-      return { status: 'unsupported', reason: 'A LithosBox snapshot or template restore keeps its own shape; drop snapshotId/templateId to boot a standard size.' }
-    }
-    // LithosBox takes any vCPU count and memory size, so every standard size is
-    // its exact shape. The account's plan may cap the largest shape; the API
-    // refuses a shape above that cap with a message naming the maximum.
-    return {
-      status: 'supported',
-      nativeOptions: { cpus: profile.vcpus, memoryMb: profile.memoryMiB },
-      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB },
-    }
-  },
+  sizes: lithosboxSizes,
   methods: {
     instances: {
+      lifetime: lithosboxLifetime,
+      commandLimit: lithosboxCommandLimit,
       create: async (config: ConfigWithApi, options?: CreateInstanceOptions) => {
         const api = getApi(config)
         const native = (options ?? {}) as CreateInstanceOptions & Record<string, unknown>
@@ -543,8 +517,12 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
           })
         }
 
-        const lifetimeMs = options?.timeout ?? config.timeout
-        if (lifetimeMs !== undefined && lifetimeMs > 0) body.timeout_s = Math.max(1, Math.ceil(lifetimeMs / 1000))
+        // `timeout_s` is the absolute lifetime (deleted that long after
+        // creation). None, 0, or one past the 100-year ceiling runs with no
+        // lifetime; the platform then enforces its own deadline.
+        const requestedMs = options?.timeout ?? config.timeout
+        const lifetimeMs = requestedMs !== undefined && requestedMs > 0 && requestedMs <= LITHOSBOX_MAX_TIMEOUT_MS ? requestedMs : undefined
+        if (lifetimeMs !== undefined) body.timeout_s = lifetimeSeconds(lifetimeMs)
 
         const createDeadline = Date.now() + (config.templateWaitMs ?? DEFAULT_TEMPLATE_WAIT_MS)
         let capacitySince: number | undefined
@@ -565,9 +543,14 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
             }
             if (isCapacity(err)) {
               capacitySince ??= Date.now()
-              if (Date.now() - capacitySince > CAPACITY_RETRY_WINDOW_MS) throw err
+              // Never wait past the window, whatever Retry-After says. A window
+              // that isn't a finite number (a misread setting) fails at once
+              // rather than retrying forever.
+              const windowMs = config.capacityRetryMs ?? CAPACITY_RETRY_WINDOW_MS
+              const remainingMs = Number.isFinite(windowMs) ? windowMs - (Date.now() - capacitySince) : 0
+              if (remainingMs <= 0) throw err
               const ra = (err as LithosBoxApiError).retryAfterMs
-              await sleep(ra ?? Math.min(5000, 250 * 2 ** Math.min(attempt, 4)))
+              await sleep(Math.min(remainingMs, ra ?? Math.min(5000, 250 * 2 ** Math.min(attempt, 4))))
               continue
             }
             if (err instanceof LithosBoxTransportError) {
@@ -580,7 +563,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
         }
         const sandbox = toSandbox(api, checkCreated(doc), { ...(options?.envs ?? {}) })
         if (!sandbox.id) sandbox.id = String(body.vm_id)
-        if (lifetimeMs !== undefined && lifetimeMs > 0) sandbox.timeoutMs = lifetimeMs
+        if (lifetimeMs !== undefined) sandbox.timeoutMs = lifetimeMs
         return { instance: sandbox, instanceId: sandbox.id }
       },
 
@@ -687,7 +670,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
         pausedVia.delete(sandbox)
         sandbox.state = 'running'
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: lithosboxPauseCapabilities,
 
       filesystem: {
         readFile: async (sandbox: LithosBoxSandbox, path: string): Promise<string> => {
@@ -736,10 +719,7 @@ export const lithosbox = defineProvider<LithosBoxSandbox, ConfigWithApi, never, 
     },
 
     snapshot: {
-      // A snapshot captures the whole running sandbox (disk, memory and
-      // processes) and leaves it running. Restoring creates a new sandbox
-      // with its own id: create({ snapshotId }).
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: lithosboxSnapshotCapabilities,
 
       create: async (config: ConfigWithApi, sandboxId: string): Promise<LithosBoxSnapshot> => {
         const d = await getApi(config).request<SnapshotDocument>('POST', `/vms/${encodeURIComponent(sandboxId)}/snapshot`,

@@ -6,9 +6,10 @@
  * create, pause, resume and delete operations to finish, and retries transient errors.
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { CommandExitError, InstaboxError, Sandbox } from '@insforge/instabox-sdk';
-import type { ConnectionOptions, Snapshot as InstaboxSnapshot, SandboxOpts } from '@insforge/instabox-sdk';
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+import type { CommandResult as InstaboxCommandResult, ConnectionOptions, Snapshot as InstaboxSnapshot, SandboxOpts } from '@insforge/instabox-sdk';
+import { defineProvider, escapeShellArg } from '@computesdk/provider';
 
 import type {
   CommandResult,
@@ -22,28 +23,13 @@ import type {
 } from '@computesdk/provider';
 import type { Snapshot } from 'computesdk';
 
-export interface InstaboxConfig {
-  /** InstaBox API key (`ibk_...`) - if not provided, will fallback to INSTABOX_API_KEY environment variable */
-  apiKey?: string;
-  /** API base URL - if not provided, will fallback to INSTABOX_API_URL, then https://api.instabox.sh */
-  apiUrl?: string;
-}
+import { instaboxCommandLimit, instaboxLifetime, instaboxPause, instaboxSizes, instaboxSnapshotCapabilities } from './metadata';
+import type { InstaboxConfig } from './metadata';
 
+export { INSTABOX_SIZES, instaboxMetadata } from './metadata';
+export type { InstaboxConfig } from './metadata';
 export type InstaboxSandbox = Sandbox;
 
-// InstaBox sizes (vCPU / MiB) by plan: Free 4/8 only; Pro 2/4, 4/8, 8/16; Builder up to 16/32; Team up to 32/64.
-// There is no 1 vCPU size. A size the plan doesn't offer is refused at create (`spec_not_allowed`).
-// https://instabox.sh/docs/limits
-export const INSTABOX_SIZES: Readonly<Record<string, { vcpus: number; memMiB: number }>> = Object.freeze({
-  md: { vcpus: 2, memMiB: 4096 },
-  lg: { vcpus: 4, memMiB: 8192 },
-  xl: { vcpus: 8, memMiB: 16384 },
-  '2xl': { vcpus: 16, memMiB: 32768 },
-  '3xl': { vcpus: 32, memMiB: 65536 },
-});
-
-// A command runs at most 10 minutes; longer ones go in the background.
-const EXEC_MAX_TIMEOUT_MS = 600_000;
 const SNAPSHOT_READY_TIMEOUT_MS = 600_000;
 
 function connection(config: InstaboxConfig): ConnectionOptions {
@@ -69,6 +55,7 @@ export function createOptions(options: CreateInstanceOptions = {}): SandboxOpts 
   if (options.envs) opts.envs = options.envs;
   if (typeof options.vcpus === 'number') opts.vcpus = options.vcpus;
   if (typeof options.memMiB === 'number') opts.memMiB = options.memMiB;
+  if (typeof options.diskGiB === 'number') opts.diskGiB = options.diskGiB;
   if (options.keepAwake === true) opts.autoSuspendMs = 0;
   return opts;
 }
@@ -97,38 +84,31 @@ function toSnapshot(data: InstaboxSnapshot): Snapshot {
   };
 }
 
-function toResult(result: { stdout: string; stderr: string; exitCode: number }, start: number): CommandResult {
+function toResult(result: InstaboxCommandResult, start: number): CommandResult {
+  if (result.truncated) {
+    throw new InstaboxError('InstaBox truncated the command output', { code: 'output_truncated' });
+  }
   return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, durationMs: Date.now() - start };
-}
-
-function commandTimeout(options?: RunCommandOptions): number | undefined {
-  return options?.timeout ? Math.min(EXEC_MAX_TIMEOUT_MS, options.timeout) : undefined;
 }
 
 async function runCommand(sandbox: Sandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> {
   const start = Date.now();
-  const base = { cwd: options?.cwd, envs: options?.env, timeoutMs: commandTimeout(options) };
+  const base = { cwd: options?.cwd, envs: options?.env };
   if (options?.background) {
-    // A detached job in its own session, not limited to 10 minutes; its output stays in the machine.
-    await sandbox.commands.run(command, { cwd: base.cwd, envs: base.envs, background: true });
+    await sandbox.commands.run(command, { ...base, background: true });
     return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - start };
   }
-  return toResult(await sandbox.commands.exec(command, base), start);
-}
 
-// Exec streams output as server-sent events while the command runs.
-async function streamCommand(sandbox: Sandbox, command: string, options: RunCommandOptions): Promise<CommandResult> {
-  if (options.background) return runCommand(sandbox, command, options);
-  const start = Date.now();
+  const timeoutMs = options?.timeout ? Math.min(instaboxCommandLimit.maxMs, options.timeout) : undefined;
+  // Request SSE even when the caller only wants the final result. The vendor
+  // SDK collects the chunks and avoids the buffered response's cap and header wait.
   try {
-    const result = await sandbox.commands.run(command, {
-      cwd: options.cwd,
-      envs: options.env,
-      timeoutMs: commandTimeout(options),
-      onStdout: options.onStdout,
-      onStderr: options.onStderr,
-    });
-    return toResult(result, start);
+    return toResult(await sandbox.commands.run(command, {
+      ...base,
+      timeoutMs,
+      onStdout: options?.onStdout ?? (() => {}),
+      onStderr: options?.onStderr,
+    }), start);
   } catch (error) {
     if (error instanceof CommandExitError) return toResult(error, start);
     throw error;
@@ -139,20 +119,13 @@ async function connect(config: InstaboxConfig, instanceId: string): Promise<Sand
   return Sandbox.connect(instanceId, { ...connection(config), resume: false });
 }
 
-export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
+export const instabox = (config: InstaboxConfig & ProcessRuntimeOptions = {}) => defineProvider<InstaboxSandbox, InstaboxConfig>({
   name: 'instabox',
-  sizes: (_config, profile, options) => {
-    if (options?.vcpus !== undefined || options?.memMiB !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with the native InstaBox vcpus/memMiB fields');
-    }
-    const shape = INSTABOX_SIZES[profile.sizeClass];
-    if (!shape) {
-      return { status: 'unsupported', reason: `InstaBox has no ${profile.sizeClass} size; it offers 2/4, 4/8, 8/16, 16/32 and 32/64 (vCPU / GiB), by plan.` };
-    }
-    return { status: 'supported', nativeOptions: { ...shape }, resolved: { vcpus: shape.vcpus, memoryMiB: shape.memMiB } };
-  },
+  sizes: instaboxSizes,
   methods: {
     instances: {
+      lifetime: instaboxLifetime(config),
+      commandLimit: instaboxCommandLimit,
       // `templateId` is a template (default `agent-browser`); `snapshotId` is a snapshot ID (`sn_...`) or name.
       create: async (config: InstaboxConfig, options?: CreateInstanceOptions) => {
         const conn = connection(config);
@@ -193,7 +166,7 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
       },
 
       runCommand,
-      streamCommand,
+      streamCommand: runCommand,
 
       getInfo: async (sandbox: Sandbox): Promise<InstanceInfo> => {
         const info = await sandbox.getInfo();
@@ -224,12 +197,13 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
       // port that is already private needs `newToken: true` to get a URL again.
       getUrl: async (
         sandbox: Sandbox,
-        options: { port: number; protocol?: string; public?: boolean; newToken?: boolean },
+        options: { port: number; protocol?: string; public?: boolean; label?: string; newToken?: boolean },
       ): Promise<string> => {
         if (options.newToken && options.public) throw new Error('A public InstaBox port has no token to replace');
         const access = options.public === true ? 'public' : options.public === false || options.newToken ? 'private' : undefined;
         const port = await sandbox.ports.publish(options.port, {
           ...(access && { access }),
+          ...(options.label === undefined ? {} : { name: options.label }),
           ...(options.newToken && { rotateToken: true }),
         });
         let url = port.url;
@@ -253,7 +227,7 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
       resume: async (sandbox: Sandbox): Promise<void> => {
         await sandbox.resume();
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: instaboxPause,
 
       getInstance: (sandbox: Sandbox): Sandbox => sandbox,
 
@@ -279,9 +253,7 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
     },
 
     snapshot: {
-      // A snapshot keeps the machine's system disk and /data, not its memory or running programs. A running machine
-      // is saved live and keeps running; the snapshot is `pending` until saved, so wait with waitUntilReady().
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true, readiness: 'eventual' },
+      capabilities: instaboxSnapshotCapabilities,
       create: async (config: InstaboxConfig, instanceId: string, options?: CreateSnapshotOptions): Promise<Snapshot> => {
         const sandbox = await connect(config, instanceId);
         const name = options?.name ?? `snapshot-${Date.now()}`;
@@ -323,6 +295,6 @@ export const instabox = defineProvider<InstaboxSandbox, InstaboxConfig>({
       },
     },
   },
-});
+})(config);
 
 export default instabox;

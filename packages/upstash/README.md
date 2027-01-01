@@ -51,7 +51,7 @@ interface UpstashConfig {
   apiKey?: string;
   /** Default runtime environment (e.g. 'node', 'python') */
   runtime?: string;
-  /** Execution timeout in milliseconds (default: 600000) */
+  /** Upstash SDK request timeout in milliseconds (the SDK's default: 600000) */
   timeout?: number;
 }
 ```
@@ -281,7 +281,7 @@ await sandbox.destroy();
 
 1. **Resource Management**: Always destroy sandboxes when done to free resources
 2. **Error Handling**: Use try-catch blocks for robust error handling
-3. **Timeouts**: Set appropriate timeouts for long-running tasks (default is 10 minutes)
+3. **Timeouts**: `runCommand` ignores `timeout`; one command is one buffered request, cut off after 300 s (Node fetch). A create `timeout` only applies to an ephemeral box (`ephemeral: true`), as its `ttl`: rounded up to whole seconds (Upstash refuses more than 3 days)
 4. **File Paths**: All paths are resolved relative to `/workspace/home`
 5. **Snapshots**: Use snapshots to save and restore sandbox state for reproducible environments
 6. **API Key Security**: Never commit API keys to version control

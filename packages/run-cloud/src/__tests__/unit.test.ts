@@ -342,7 +342,7 @@ describe('run-cloud provider', () => {
     const provider = runCloud({ apiKey: 'rc_test' });
     for (const snapshotId of [undefined, 'snap_123']) {
       await expect(
-        provider.sandbox.create({ snapshotId, timeout: 0, onTimeout: 'destroy' }),
+        provider.sandbox.create({ snapshotId, timeoutSeconds: 0, onTimeout: 'destroy' }),
       ).rejects.toThrow('requires a positive timeout');
       await expect(
         provider.sandbox.create({ snapshotId, timeout: 20_000, onTimeout: 'pause' }),
@@ -495,7 +495,7 @@ describe('run-cloud provider', () => {
 
   it('refreshes native state in getInfo', async () => {
     getMock.mockResolvedValueOnce(
-      nativeSandbox({ state: 'paused' }),
+      nativeSandbox({ state: 'paused', timeoutSeconds: 300 }),
     );
     const sandbox = await runCloud({
       apiKey: 'rc_test',
@@ -509,7 +509,8 @@ describe('run-cloud provider', () => {
       provider: 'run-cloud',
       status: 'stopped',
       createdAt: new Date('2026-07-28T10:00:00.000Z'),
-      timeout: 12_000,
+      // The lifetime window, not commandTimeout.
+      timeout: 300_000,
       metadata: expect.objectContaining({
         state: 'paused',
         image: 'runcloud/agent-base',
@@ -616,6 +617,26 @@ describe('run-cloud provider', () => {
       memory: false,
       destroysSource: false,
     });
+  });
+
+  it('declares its lifetime, not extendable: the current deadline is not reported', async () => {
+    const provider = runCloud({ apiKey: 'rc_test' });
+    expect(provider.instances.lifetime).toEqual({ unbounded: true, defaultMs: 300_000, extendable: false });
+    const sandbox = await provider.instances.create();
+    expect(sandbox.extendLifetime).toBeUndefined();
+  });
+
+  it('sends a timeout past the 24h ceiling as no timer (0) and reports the lifetime from getInfo', async () => {
+    const provider = runCloud({ apiKey: 'rc_test' });
+    await provider.sandbox.create({ timeout: 72 * 3_600_000 });
+    expect(createMock).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutSeconds: 0 }));
+    await provider.sandbox.create({ timeout: 86_400_000 });
+    expect(createMock).toHaveBeenLastCalledWith(expect.objectContaining({ timeoutSeconds: 86_400 }));
+    const sandbox = await provider.sandbox.create();
+    getMock.mockResolvedValueOnce(nativeSandbox({ timeoutSeconds: 0 }));
+    expect((await sandbox.getInfo()).timeout).toBe(0);
+    getMock.mockResolvedValueOnce(nativeSandbox({ timeoutSeconds: 600 }));
+    expect((await sandbox.getInfo()).timeout).toBe(600_000);
   });
 
   it('does not resume on unrelated errors', async () => {

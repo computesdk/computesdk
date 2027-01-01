@@ -39,10 +39,12 @@ interface LithosBoxConfig {
   apiUrl?: string
   /** Default image for creates that name none. Omit for the default sandbox. */
   image?: string
-  /** Default sandbox lifetime in ms: the platform deletes the sandbox after this long. */
+  /** Default sandbox lifetime in ms: the platform deletes the sandbox after this long. Omit for no lifetime. */
   timeout?: number
   /** How long a create waits for a first-time image build, in ms (default 15 minutes). */
   templateWaitMs?: number
+  /** How long a create keeps retrying a 503 "capacity" answer, in ms (default 60 seconds). 0 = fail on the first one. */
+  capacityRetryMs?: number
 }
 ```
 
@@ -57,7 +59,7 @@ interface LithosBoxConfig {
 | `timeout` | Sandbox lifetime in ms |
 | `templateId` / `snapshotId` | Boot from a saved template or snapshot |
 | `envs` | Environment variables applied to every command |
-| `volumes` | `[{ volume, mountPath }]`: volumes to mount read-write, four at most |
+| `volumes` | `[{ volume, mountPath }]`: volumes to mount read-write |
 
 ## Commands
 
@@ -74,7 +76,7 @@ streaming exec API, which has no time limit, kills the command when its
 ## Volumes
 
 `volume.create({ name, sizeBytes })` makes a persistent volume, sized in whole GiB
-(1 to 256, 16 by default); `volume.get`, `volume.list` and `volume.delete` manage it.
+(omit `sizeBytes` for the API's default size); `volume.get`, `volume.list` and `volume.delete` manage it.
 Mount it when you create a sandbox with `volumes: [{ volume, mountPath }]`. A volume
 is attached to one sandbox at a time, read-write, and its data survives the sandbox:
 create a new sandbox with the same volume to pick it up again. A sandbox with a

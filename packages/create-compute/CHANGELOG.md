@@ -1,5 +1,127 @@
 # create-compute
 
+## 0.2.61
+
+### Patch Changes
+
+- Updated dependencies [24ff1e6]
+  - computesdk@4.2.9
+
+## 0.2.60
+
+### Patch Changes
+
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+  - computesdk@4.2.8
+
+## 0.2.59
+
+### Patch Changes
+
+- Updated dependencies [b78ab4f]
+  - computesdk@4.2.7
+
+## 0.2.58
+
+### Patch Changes
+
+- Updated dependencies [93b483c]
+  - computesdk@4.2.6
+
+## 0.2.57
+
+### Patch Changes
+
+- Updated dependencies [2986d38]
+  - computesdk@4.2.5
+
+## 0.2.56
+
+### Patch Changes
+
+- Updated dependencies [ebfa1a0]
+  - computesdk@4.2.4
+
+## 0.2.55
+
+### Patch Changes
+
+- Updated dependencies [67caf06]
+  - computesdk@4.2.3
+
+## 0.2.54
+
+### Patch Changes
+
+- Updated dependencies [93c4a41]
+  - computesdk@4.2.2
+
+## 0.2.53
+
+### Patch Changes
+
+- Updated dependencies [24f2d0e]
+  - computesdk@4.2.1
+
+## 0.2.52
+
+### Patch Changes
+
+- Updated dependencies [1d795be]
+  - computesdk@4.2.0
+
+## 0.2.51
+
+### Patch Changes
+
+- Updated dependencies [c742c3c]
+  - computesdk@4.1.40
+
+## 0.2.50
+
+### Patch Changes
+
+- Updated dependencies [8f589e5]
+- Updated dependencies [70490b6]
+- Updated dependencies [ff04748]
+  - computesdk@4.1.39
+
+## 0.2.49
+
+### Patch Changes
+
+- Updated dependencies [34e2008]
+  - computesdk@4.1.38
+
+## 0.2.48
+
+### Patch Changes
+
+- computesdk@4.1.37
+
+## 0.2.47
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+
+## 0.2.46
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+
+## 0.2.45
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+
 ## 0.2.44
 
 ### Patch Changes

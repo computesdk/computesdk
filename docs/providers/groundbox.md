@@ -89,6 +89,7 @@ interface GroundboxConfig {
   previews?: 'private' | 'public';    // what getUrl makes; default 'private'
   fetch?: typeof fetch;               // custom HTTP transport
   WebSocket?: typeof WebSocket;       // for live output and startProcess; default: the runtime's own
+  lifetimePlan?: 'no-card' | 'card-on-file'; // declares that limit (60 min or 30 days); default 'no-card'
 }
 ```
 
@@ -98,7 +99,7 @@ interface GroundboxConfig {
 |---|---|
 | `sizeClass` | `xs` (1 vCPU, 1 GB), `sm` (1, 2 GB), `md` (2, 4 GB), `lg` (4, 8 GB) or `xl` (8, 16 GB), asked for exactly. `2xl` is `unknown` (not checked through this adapter): pass `cpus: 16, memory_gb: 32`. `3xl` is `unsupported` |
 | `cpus`, `memory_gb`, `disk_gb` | 1 to 16 vCPUs, whole GB of memory up to 4 GB per vCPU, disk 1 to 100 GB. Default 2 vCPUs, 4 GB, 20 GB. A team runs at most two sandboxes of more than 8 vCPUs at once |
-| `timeout` | Lifetime in milliseconds, rounded up to whole minutes. Default one hour, 30 days at most, renewable with `extendLifetime` |
+| `timeout` | Lifetime in milliseconds, rounded up to whole minutes. Default one hour, 30 days at most, renewable with `extendLifetime`; `getExpiresAt()` reads the current `expires_at` (`null` without one) |
 | `on_timeout` | `delete` (the default), `stop` (keep the disk) or `pause` (keep memory too). Paid plan |
 | `envs`, `metadata` | Environment variables for every command; labels (non-string values are stored as JSON) |
 | `templateId`, `image`, `snapshotId` | What the sandbox starts from, one at most: a template, a Docker image such as `node:22-slim`, or a kept snapshot |

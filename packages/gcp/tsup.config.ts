@@ -2,7 +2,10 @@ import { defineConfig } from 'tsup'
 
 export default defineConfig([
   {
-    entry: { 'cloud-run/index': 'src/cloud-run/index.ts' },
+    entry: {
+      'cloud-run/index': 'src/cloud-run/index.ts',
+      'cloud-run/metadata': 'src/cloud-run/metadata.ts',
+    },
     format: ['cjs', 'esm'],
     dts: true,
     splitting: false,

@@ -48,9 +48,11 @@ Create with `{ persistent: true }` to use `pause()`/`resume()`. Pause stops the 
 
 Snapshots capture the rootfs without memory. `snapshot.capabilities` has `destroysSource: true` and `source: 'stopped'`: the source still exists and needs explicit destruction. `destroy()` deletes the sandbox and its automatic snapshots rather than merely stopping it.
 
+Lifetime: a session runs 300,000 ms (5 min) unless you pass `timeout`, and at most 45 minutes on Hobby or 24 hours on Pro and Enterprise. `provider.instances.lifetime.maxMs` is Hobby's 2,700,000 with every plan's limit in `maxMsByPlan`; set `lifetimePlan: 'pro'` (or `'enterprise'`) to declare that plan's limit as `maxMs`. A `timeout` is sent as given either way. `extendLifetime(ms)` adds `ms` to the running session's timeout with `extendTimeout`, so its deadline moves `ms` later (Vercel refuses past the plan's limit); it does nothing when no session is running. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
+
 ## Standard sizes
 
-`create({ sizeClass })` sets Vercel's `resources.vcpus`. Vercel gives each vCPU 2048 MiB of RAM, and allows 1 or an even number of vCPUs up to 32 (Enterprise). Disk is a fixed 64 GiB, or 32 GiB on a deprecated `runtime`; `sizing.resolved.diskMiB` reports it.
+`create({ sizeClass })` sets Vercel's `resources.vcpus`. Vercel gives each vCPU 2048 MiB of RAM, and allows 1 or an even number of vCPUs up to 32 (Enterprise). Disk is a fixed 64 GiB; `sizing.resolved.diskMiB` reports it.
 
 | `sizeClass` | Vercel `resources.vcpus` | Shape (vCPU / MiB) |
 | --- | ---: | --- |
@@ -121,6 +123,8 @@ interface VercelConfig {
   ports?: number[];
   /** Optional-daemond SSE port (defaults to 38989); false disables port exposure, not runtime selection */
   daemonSsePort?: number | false;
+  /** 'hobby', 'pro' or 'enterprise': declares that plan's maximum lifetime */
+  lifetimePlan?: 'hobby' | 'pro' | 'enterprise';
 }
 ```
 

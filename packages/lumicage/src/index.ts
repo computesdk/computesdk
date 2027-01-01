@@ -7,14 +7,35 @@
  * over envd, as with E2B (./process.ts).
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { Sandbox as E2BSandbox, Template as E2BTemplate } from 'e2b';
-import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, extendFromNowMs, lifetimeForPlan } from '@computesdk/provider';
 
 import type {
-  CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, FileEntry, InstanceSizeClass,
+  CommandResult, InstanceInfo, CreateInstanceOptions, CreateTemplateOptions, FileEntry,
   ListTemplatesOptions, RunCommandOptions, StartProcessOptions,
 } from '@computesdk/provider';
+import {
+  LUMICAGE_DEFAULT_TIMEOUT_MS,
+  LUMICAGE_DOMAIN,
+  lumicageCommandLimit,
+  lumicageLifetime,
+  lumicagePauseCapabilities,
+  lumicageRegions,
+  lumicageSizes,
+  lumicageSnapshotCapabilities,
+  type LumiCageConfig,
+} from './metadata';
 import { runE2BCommand, startE2BProcess } from './process';
+
+export {
+  LUMICAGE_DOMAIN,
+  LUMICAGE_SIZE_TEMPLATES,
+  lumicageCommandLimit,
+  lumicageMetadata,
+  sizeTemplateOf,
+  type LumiCageConfig,
+} from './metadata';
 
 type E2BFileEntry = {
   name: string;
@@ -34,15 +55,16 @@ async function drain<T>(paginator: { hasNext: boolean; nextItems: () => Promise<
   return items;
 }
 
-export interface LumiCageConfig {
-  /** LumiCage API key (`e2b_…`). If not provided, falls back to LUMICAGE_API_KEY. */
-  apiKey?: string;
-  /** LumiCage domain. If not provided, falls back to LUMICAGE_DOMAIN, then `lumicage.dev`. */
-  domain?: string;
-  /** Sandbox timeout in milliseconds (default 300000) */
-  timeout?: number;
-  /** Template to boot per standard `sizeClass`. A template fixes CPU and memory, so build one per size. */
-  sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
+/**
+ * The sandbox's deadline, `endAt` ("Time when the sandbox will expire", e2b SDK `SandboxInfo`), read fresh, as epoch ms.
+ * Every sandbox has one, so a missing or unreadable one is an error.
+ */
+async function endAtOf(sandbox: E2BSandbox): Promise<number> {
+  const endAt = (await sandbox.getInfo()).endAt?.getTime();
+  if (endAt === undefined || !Number.isFinite(endAt)) {
+    throw new Error(`LumiCage did not report when sandbox ${sandbox.sandboxId} expires (endAt).`);
+  }
+  return endAt;
 }
 
 export interface LumiCageCreateTemplateOptions extends CreateTemplateOptions {
@@ -64,9 +86,6 @@ export interface LumiCageTemplateInfo {
   [key: string]: unknown;
 }
 
-/** The domain used when none is configured. */
-export const LUMICAGE_DOMAIN = 'lumicage.dev';
-
 const env = (key: string): string | undefined =>
   (typeof process !== 'undefined' ? process.env?.[key] : undefined) || undefined;
 
@@ -82,21 +101,10 @@ const connectionOptions = (config: LumiCageConfig) => ({
   apiUrl: apiUrl(config),
 });
 
-export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
+export const lumicage = (config: LumiCageConfig & ProcessRuntimeOptions = {}) => defineProvider<E2BSandbox, LumiCageConfig>({
   name: 'lumicage',
-  sizes: (config, profile, options) => {
-    if (options?.cpuCount !== undefined || options?.memoryMB !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native cpuCount/memoryMB');
-    }
-    if (options?.templateId !== undefined || options?.snapshotId !== undefined || options?.sandboxId !== undefined) {
-      return { status: 'unsupported', reason: 'A LumiCage template or snapshot fixes CPU and memory; drop templateId/snapshotId to boot the standard size template.' };
-    }
-    const templateId = config.sizeTemplates?.[profile.sizeClass];
-    if (typeof templateId !== 'string' || !templateId.trim()) {
-      return { status: 'unconfigured', reason: `LumiCage fixes CPU and memory per template; build one at ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB and set sizeTemplates.${profile.sizeClass}.` };
-    }
-    return { status: 'supported', nativeOptions: { templateId } };
-  },
+  sizes: lumicageSizes,
+  regions: lumicageRegions,
   methods: {
     instances: {
       create: async (config: LumiCageConfig, options?: CreateInstanceOptions) => {
@@ -108,7 +116,8 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
           throw new Error(`Invalid LumiCage API key format. LumiCage API keys start with 'e2b_'.`);
         }
 
-        const timeout = options?.timeout ?? config.timeout ?? 300000;
+        // Absolute sandbox lifetime (`timeoutMs`), sent unchanged; LumiCage rejects one past the plan's limit.
+        const timeout = options?.timeout ?? config.timeout ?? LUMICAGE_DEFAULT_TIMEOUT_MS;
 
         try {
           const {
@@ -227,14 +236,22 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
       // Pause keeps memory and the filesystem; connect() resumes it.
       pause: async (sandbox: E2BSandbox): Promise<void> => { await sandbox.pause(); },
       resume: async (sandbox: E2BSandbox): Promise<E2BSandbox> => sandbox.connect(),
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: lumicagePauseCapabilities,
+
+      lifetime: lifetimeForPlan('lumicage', lumicageLifetime, config.lifetimePlan),
+      commandLimit: lumicageCommandLimit,
+      // setTimeout makes the sandbox expire `n` ms from now, so `n` is the time left on the current `endAt`
+      // (endAtOf) plus `ms`. Every sandbox has an `endAt`, so getExpiresAt is never null.
+      getExpiresAt: async (sandbox: E2BSandbox): Promise<Date | null> => new Date(await endAtOf(sandbox)),
+      extendLifetime: async (sandbox: E2BSandbox, ms: number): Promise<void> => {
+        await sandbox.setTimeout(extendFromNowMs(await endAtOf(sandbox), ms));
+      },
 
       getInstance: (sandbox: E2BSandbox): E2BSandbox => sandbox,
     },
 
     snapshot: {
-      // A memory + rootfs snapshot; the source is paused while it is taken, then keeps running.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: lumicageSnapshotCapabilities,
       create: async (config: LumiCageConfig, sandboxId: string, options?: { name?: string }) => {
         try {
           const sandbox = await E2BSandbox.connect(sandboxId, connectionOptions(config)) as SnapshotCapableE2BSandbox;
@@ -300,6 +317,6 @@ export const lumicage = defineProvider<E2BSandbox, LumiCageConfig>({
       }
     },
   }
-});
+})(config);
 
 export type { Sandbox as E2BSandbox } from 'e2b';

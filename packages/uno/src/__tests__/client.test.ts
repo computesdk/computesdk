@@ -281,7 +281,7 @@ describe('uno provider', () => {
     const sandbox = await compute.sandbox.create({ vcpus: 8, memoryMiB: 16384 } as any)
     expect(calls[0]).toMatchObject({
       method: 'POST',
-      url: 'https://api.test/api/v1/boxes?wait_ready_s=30',
+      url: 'https://api.test/api/v1/boxes?wait_ready_s=30&direct=true',
       body: { template: 'ubuntu-24.04', vcpu: 8, ram_mb: 16384, disk_gb: 10, region: 'us' },
     })
     const r = await sandbox.runCommand('node -v', { cwd: '/tmp', env: { A: '1' } } as any)
@@ -289,6 +289,12 @@ describe('uno provider', () => {
     expect(calls[3].body).toMatchObject({ cmd: 'cd "/tmp" && node -v', env: { A: '1' }, timeout_s: 300 })
     await sandbox.destroy()
     expect(calls[4]).toMatchObject({ method: 'DELETE', url: 'https://api.test/api/v1/boxes/42?purge=now' })
+  })
+
+  it('declares an unbounded lifetime with in-memory pause', () => {
+    const compute = uno({ apiKey: 'k', baseUrl: 'https://api.test' })
+    expect(compute.sandbox.lifetime).toEqual({ unbounded: true, extendable: false })
+    expect(compute.sandbox.pause).toEqual({ memory: true })
   })
 
   it('deletes the machine when it fails to start', async () => {
@@ -311,6 +317,52 @@ describe('uno provider', () => {
   })
 })
 
+describe('user option', () => {
+  const finished = (stdout = '') => () => [200, { run_id: 'r', status: 'finished', exit_code: 0, stdout, stderr: '' }] as [number, unknown]
+
+  it('runs commands as root through sudo, keeping cwd, env and PATH', async () => {
+    const calls = mockFetch([() => [201, box()], finished(), c => (c.method === 'GET' ? [200, box()] : finished()()), c => (c.method === 'GET' ? [200, box()] : finished()()), finished()])
+    const compute = uno({ apiKey: 'k', baseUrl: 'https://api.test', user: 'root' })
+    const sandbox = await compute.sandbox.create()
+    await sandbox.runCommand('echo "$A"', { cwd: '/tmp', env: { A: '1', ENV: 'prod' } })
+    // A travels in the environment only: on sudo's command line its value would show in `ps`.
+    expect(calls[1].body).toMatchObject({
+      cmd: String.raw`sudo -n -E env "PATH=$PATH" "ENV=$ENV" timeout -k 5 300 bash -c "cd \"/tmp\" && echo \"\$A\""`,
+      env: { A: '1', ENV: 'prod' },
+      // The API's own timeout cannot kill root's processes; it only backs up the inner one.
+      timeout_s: 310,
+    })
+    const again = await compute.sandbox.getById('42')
+    await again!.runCommand('id -u', { timeout: 3_600_000 })
+    expect(calls.at(-1)!.body.cmd).toBe('sudo -n -E env "PATH=$PATH" timeout -k 5 3590 bash -c "id -u"')
+    expect(calls.at(-1)!.body.timeout_s).toBe(3600)
+  })
+
+  it('writes files as root with commands, not the file API, within the command limit', async () => {
+    const calls = mockFetch([() => [201, box()], ...Array.from({ length: 3 }, () => finished())])
+    const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test', user: 'root' }).sandbox.create({
+      envs: Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`SOME_LONG_VARIABLE_NAME_${i}`, '1'])),
+    })
+    await sandbox.filesystem.writeFile('/root/a "b" $c', 'x'.repeat(120_000))
+    const writes = calls.slice(1)
+    expect(writes).toHaveLength(3)
+    for (const c of writes) {
+      expect(c.url).toMatch(/\/run$/)
+      expect(c.body.cmd).toMatch(/^sudo -n -E /)
+      expect(Buffer.byteLength(c.body.cmd)).toBeLessThanOrEqual(64 * 1024)
+    }
+  })
+
+  it('leaves commands alone by default and refuses an unknown user', async () => {
+    const calls = mockFetch([() => [201, box()], finished()])
+    const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test', user: 'uno' }).sandbox.create()
+    await sandbox.runCommand('id')
+    expect(calls[1].body.cmd).toBe('id')
+    await expect(uno({ apiKey: 'k', baseUrl: 'https://api.test', user: 'admin' as any }).sandbox.create()).rejects.toThrow(/"user" must be/)
+    expect(calls).toHaveLength(2)
+  })
+})
+
 describe('create waits on the server', () => {
   const ready = (waited_ms = 380) => box({ wait: { outcome: 'ready', ready: true, waited_ms } })
 
@@ -320,7 +372,7 @@ describe('create waits on the server', () => {
       () => [200, { status: 'finished', exit_code: 0, stdout: 'ok', stderr: '' }],
     ])
     const sandbox = await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create()
-    expect(calls.map(c => `${c.method} ${c.url}`)).toEqual(['POST https://api.test/api/v1/boxes?wait_ready_s=30'])
+    expect(calls.map(c => `${c.method} ${c.url}`)).toEqual(['POST https://api.test/api/v1/boxes?wait_ready_s=30&direct=true'])
     expect(calls[0].body.comment).toMatch(/^computesdk [0-9a-f-]{36}$/)
     expect((await sandbox.runCommand('true')).stdout).toBe('ok')
   })
@@ -343,7 +395,7 @@ describe('create waits on the server', () => {
     const err = await uno({ apiKey: 'k', baseUrl: 'https://api.test' }).sandbox.create().catch(e => e)
     expect(err.message).toMatch(/no capacity/)
     expect(calls.map(c => `${c.method} ${c.url}`)).toEqual([
-      'POST https://api.test/api/v1/boxes?wait_ready_s=30',
+      'POST https://api.test/api/v1/boxes?wait_ready_s=30&direct=true',
       'DELETE https://api.test/api/v1/boxes/42?purge=now',
     ])
   })
@@ -358,7 +410,7 @@ describe('create waits on the server', () => {
     expect(err).toMatchObject({ code: 'READY_TIMEOUT' })
     expect(err.message).toMatch(/after 5000 ms/)
     expect(calls.map(c => `${c.method} ${c.url}`)).toEqual([
-      'POST https://api.test/api/v1/boxes?wait_ready_s=5',
+      'POST https://api.test/api/v1/boxes?wait_ready_s=5&direct=true',
       'GET https://api.test/api/v1/boxes/42',
       'DELETE https://api.test/api/v1/boxes/42?purge=now',
     ])
@@ -367,13 +419,13 @@ describe('create waits on the server', () => {
   it('does not ask the server to wait under a second', async () => {
     const calls = mockFetch([() => [201, box()]])
     await uno({ apiKey: 'k', baseUrl: 'https://api.test', readyTimeoutMs: 500 }).sandbox.create()
-    expect(calls[0].url).toBe('https://api.test/api/v1/boxes')
+    expect(calls[0].url).toBe('https://api.test/api/v1/boxes?direct=true')
   })
 
   it('caps the wait at what the API holds a response for', async () => {
     const calls = mockFetch([() => [201, box()]])
     await new UnoClient({ apiKey: 'k', baseUrl: 'https://api.test' }).createBox({ template: 't', vcpu: 1, ram_mb: 512, disk_gb: 4 }, undefined, { waitReadyS: 600 })
-    expect(calls[0].url).toBe('https://api.test/api/v1/boxes?wait_ready_s=30')
+    expect(calls[0].url).toBe('https://api.test/api/v1/boxes?wait_ready_s=30&direct=true')
   })
 })
 
@@ -425,7 +477,7 @@ describe('create when the response is lost', () => {
     // ComputeSDK rejects on abort right away; the cleanup finishes in the background.
     await vi.waitFor(() => expect(calls).toHaveLength(3))
     expect(calls.map(c => `${c.method} ${c.url}`)).toEqual([
-      'POST https://api.test/api/v1/boxes?wait_ready_s=30',
+      'POST https://api.test/api/v1/boxes?wait_ready_s=30&direct=true',
       'GET https://api.test/api/v1/boxes',
       'DELETE https://api.test/api/v1/boxes/11?purge=now',
     ])

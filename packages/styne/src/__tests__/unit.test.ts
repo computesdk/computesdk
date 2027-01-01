@@ -69,10 +69,12 @@ describe('createBody', () => {
     });
   });
 
-  it('prefers a snapshot over an image over a template and caps the lifetime', () => {
+  it('prefers a snapshot over an image over a template and passes the lifetime through', () => {
     expect(createBody({}, { snapshotId: 's', image: 'alpine', templateId: 't' })).toEqual({ snapshot: 's' });
     expect(createBody({}, { image: 'alpine', templateId: 't' })).toEqual({ image: 'alpine' });
-    expect(createBody({}, { timeout: 10 * 86_400_000 }).timeout).toBe(86_400);
+    expect(createBody({}, { timeout: 86_400_000 }).timeout).toBe(86_400);
+    expect(createBody({}, { timeout: 10 * 86_400_000 }).timeout).toBe(864_000);
+    expect(createBody({ timeout: 10 * 86_400_000 } as never, {}).timeout).toBe(864_000);
     expect(createBody({}, {})).toEqual({});
   });
 });
@@ -133,6 +135,8 @@ describe('provider over HTTP/2', () => {
   let server: http2.Http2Server;
   let connections = 0;
   const requests: Array<{ method: string; path: string; body: string; auth?: string; contentType?: string }> = [];
+  /** What GET /sandboxes/sbx-1 answers as `endAt`. */
+  let sbx1EndAt: string | undefined = '2026-01-01T00:05:00Z';
 
   beforeAll(async () => {
     server = http2.createServer();
@@ -202,7 +206,7 @@ describe('provider over HTTP/2', () => {
         }
         if (method === 'DELETE' && path === '/sandboxes/sbx-tpl') return json(503, { code: 503, message: 'busy' });
         if (method === 'GET' && path === '/sandboxes/sbx-1') {
-          return json(200, { sandboxID: 'sbx-1', state: 'paused', domain: 'sandbox.example.test', startedAt: '2026-01-01T00:00:00Z', endAt: '2026-01-01T00:05:00Z' });
+          return json(200, { sandboxID: 'sbx-1', state: 'paused', domain: 'sandbox.example.test', startedAt: '2026-01-01T00:00:00Z', endAt: sbx1EndAt });
         }
         if (method === 'GET' && path === '/sandboxes/missing') return json(404, { code: 404, message: 'not found' });
         if (method === 'DELETE' && path === '/sandboxes/sbx-1') {
@@ -277,20 +281,74 @@ describe('provider over HTTP/2', () => {
     expect((await sandbox.runCommand('echo hello')).exitCode).toBe(0);
   });
 
-  it('extends the lifetime without shortening it and resumes with the create lifetime', async () => {
+  it('moves the current endAt ms later and resumes with the create lifetime', async () => {
     const sandbox = await provider().instances.create();
     requests.length = 0;
-    await sandbox.extendLifetime!(90_500);
-    await sandbox.extendLifetime!(10 * 86_400_000);
+    // endAt is 00:05, five minutes from now.
+    vi.useFakeTimers({ now: Date.parse('2026-01-01T00:00:00Z'), toFake: ['Date'] });
+    try {
+      await sandbox.extendLifetime!(90_500);
+      await sandbox.extendLifetime!(10 * 86_400_000);
+    } finally {
+      vi.useRealTimers();
+    }
     await sandbox.pause!();
     await sandbox.resume!();
-    expect(requests.map((r) => [r.path, r.body])).toEqual([
-      ['/sandboxes/sbx-1/refreshes', '{"duration":91}'],
-      ['/sandboxes/sbx-1/refreshes', '{"duration":86400}'],
+    expect(requests.filter((r) => r.method === 'POST').map((r) => [r.path, r.body])).toEqual([
+      ['/sandboxes/sbx-1/refreshes', '{"duration":391}'],
+      ['/sandboxes/sbx-1/refreshes', '{"duration":864300}'],
       ['/sandboxes/sbx-1/pause', '{"tier":"memory"}'],
       ['/sandboxes/sbx-1/resume', ''],
     ]);
-    expect(requests[3].contentType).toBeUndefined();
+    expect(requests.at(-1)!.contentType).toBeUndefined();
+  });
+
+  it('adds ms to an endAt further out than ms, never shortening it', async () => {
+    const sandbox = await provider().instances.create();
+    requests.length = 0;
+    sbx1EndAt = '2026-01-01T01:00:00Z';
+    vi.useFakeTimers({ now: Date.parse('2026-01-01T00:00:00Z'), toFake: ['Date'] });
+    try {
+      await sandbox.extendLifetime!(60_000);
+    } finally {
+      vi.useRealTimers();
+      sbx1EndAt = '2026-01-01T00:05:00Z';
+    }
+    expect(requests.filter((r) => r.method === 'POST').map((r) => r.body)).toEqual(['{"duration":3660}']);
+  });
+
+  it('reports endAt as getExpiresAt, and extend sends what is left of it plus ms', async () => {
+    const sandbox = await provider().instances.create();
+    requests.length = 0;
+    vi.useFakeTimers({ now: Date.parse('2026-01-01T00:00:00Z'), toFake: ['Date'] });
+    try {
+      const expires = await sandbox.getExpiresAt!();
+      expect(expires).toEqual(new Date('2026-01-01T00:05:00Z'));
+      await sandbox.extendLifetime!(60_000);
+      const sent = JSON.parse(requests.filter((r) => r.method === 'POST').at(-1)!.body).duration as number;
+      expect(Date.now() + sent * 1000).toBe(expires!.getTime() + 60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Every Styne sandbox has a timeout, so getExpiresAt is never null: one not reported is an error.
+  it('refuses to extend when the sandbox reports no end', async () => {
+    const sandbox = await provider().instances.create();
+    requests.length = 0;
+    sbx1EndAt = undefined;
+    try {
+      await expect(sandbox.extendLifetime!(60_000)).rejects.toThrow(/endAt/);
+      await expect(sandbox.getExpiresAt!()).rejects.toThrow(/endAt/);
+    } finally {
+      sbx1EndAt = '2026-01-01T00:05:00Z';
+    }
+    expect(requests.filter((r) => r.method === 'POST')).toEqual([]);
+  });
+
+  it('declares the stated plan\'s maximum lifetime', () => {
+    expect(styne({ apiKey: 'k', lifetimePlan: 'paid' }).instances.lifetime).toEqual({ maxMs: 86_400_000, defaultMs: 300_000, extendable: true });
+    expect(styne({ apiKey: 'k' }).instances.lifetime).toMatchObject({ maxMs: 3_600_000, maxMsByPlan: { free: 3_600_000, paid: 86_400_000 } });
   });
 
   it('lists sandboxes under the id each one carries', async () => {

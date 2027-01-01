@@ -81,6 +81,12 @@ All paths below are relative to `/api/v1`. See [hosted sandboxes](sandboxes.md) 
 | GET/POST/DELETE | `/sandboxes/{id}/files` | Read, write, list or remove files |
 | GET | `/sandboxes/{id}/urls` | Get a port URL |
 
+Creates, commands, pauses and resumes report whose time each request spent in a `Server-Timing` header: `total`, then `gateway` (the gateway's own work), `provider` and `runtime` (a command run through ComputeSDK's in-sandbox Runtime: its tunnel and the command's run, not split yet), which add up to `total`. `provider.<op>` entries (`exec`, `create`, `boot`, …) break down `provider`, and `gateway.<call>` entries (`reconnect`, `readiness`, …) name the calls the gateway makes to the provider on your behalf. Durations are whole milliseconds. A streamed command's headers leave before it runs, so it sends the same as `timing` on its last event, `exit` or `error`. 401 and 403 replies carry none.
+
+```text
+Server-Timing: total;dur=412, gateway;dur=210, provider;dur=202, runtime;dur=0, provider.exec;dur=202, gateway.reconnect;dur=180
+```
+
 A REST create may narrow the saved router with `only` (a nonempty array of provider names without regions) and override its account mode with `byok` (`off`, `first`, `fallback`, `only`). Neither may accompany `provider` or `providerOrder`. A quote accepts comma-separated `only` names and the same mode override. These REST fields are distinct from the typed SDK create options.
 
 A create with `"dryRun": true` runs every create check and creates nothing. It answers 200 with `{ dryRun: true, plan }`: `ok` (with a typed `reason` when false), `placement`, `rate`, `estimatedCostUsd`, `requiredHoldUsd`, `creditBalanceUsd`, `providerOrder`, `walk` (each entry's `verdict` and `reason`), `cooling`, `pool`, `houseSpread` (under `auto` and `cheapest`, each managed account's chance of being tried first, since each create picks by weight) and, when the `idempotencyKey` already names a sandbox, `replay`. Invalid input and typed 402/409 errors are the same as a real create. The SDK exposes this as `compute.instances.plan()` and the CLI as `--dry-run`.

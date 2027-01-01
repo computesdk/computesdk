@@ -636,3 +636,9 @@ describe('sail provider', () => {
     }
   });
 });
+
+describe('sail lifetime', () => {
+  it('declares no lifetime limit: without a timeout, maxLifetimeSeconds is left unset', () => {
+    expect(provider().sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+  });
+});

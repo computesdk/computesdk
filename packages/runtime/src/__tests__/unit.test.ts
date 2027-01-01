@@ -24,6 +24,8 @@ const h = vi.hoisted(() => {
     pages: [] as string[][],
     snapshotDeleteMissing: false,
     extraSnapshots: 0,
+    /** Sandboxes kept until deleted: no deleteAt. */
+    undated: new Set<string>(),
   }
 
   const record = (method: string, ...args: unknown[]) => state.calls.push({ method, args })
@@ -38,7 +40,7 @@ const h = vi.hoisted(() => {
     memoryGB: 4,
     diskGB: 10,
     createdAt: '2026-09-25T00:00:00.000Z',
-    deleteAt: '2026-09-25T00:30:00.000Z',
+    deleteAt: state.undated.has(id) ? null : '2026-09-25T00:30:00.000Z',
   })
 
   class Sandbox {
@@ -54,6 +56,20 @@ const h = vi.hoisted(() => {
     }
     refresh = vi.fn(async () => {
       record('refresh', this.id)
+      return this
+    })
+    update = vi.fn(async (input: Record<string, unknown>) => {
+      record('update', this.id, input)
+      return this
+    })
+    pause = vi.fn(async () => {
+      record('pause', this.id)
+      state.states.set(this.id, 'paused')
+      return this
+    })
+    resume = vi.fn(async () => {
+      record('resume', this.id)
+      state.states.set(this.id, 'running')
       return this
     })
     exec = vi.fn(async (command: unknown, options: Record<string, unknown> = {}) => {
@@ -177,6 +193,20 @@ const h = vi.hoisted(() => {
         state.states.set(id, 'deleted')
         return { ...info(id), deletedAt: '2026-09-25T00:10:00.000Z' }
       }),
+      snapshot: vi.fn(async (id: string, options: Record<string, unknown>) => {
+        record('sandboxes.snapshot', id, options)
+        return {
+          id: 'snp_1',
+          object: 'snapshot',
+          name: options.name,
+          state: 'making',
+          labels: {},
+          sizeBytes: 0,
+          storedBytes: 0,
+          parentId: id,
+          createdAt: '2026-09-25T01:00:00.000Z',
+        }
+      }),
       list: vi.fn(() => {
         record('sandboxes.list')
         return {
@@ -243,6 +273,7 @@ beforeEach(() => {
   h.state.pages = []
   h.state.snapshotDeleteMissing = false
   h.state.extraSnapshots = 0
+  h.state.undated.clear()
 })
 
 describe('create', () => {
@@ -270,8 +301,9 @@ describe('create', () => {
       labels: { team: 'agents', job: 'build', attempt: '2' },
       deleteAfterSeconds: 91,
       vcpu: 4,
-      memoryGB: 8,
-      diskGB: 20,
+      // MiB to Runtime's GB (10^9 bytes): 8 GiB is 8.59 GB, never less memory than asked.
+      memoryGB: 8.589934592,
+      diskGB: 21.47483648,
     })
     expect(options).toEqual({ signal: controller.signal })
     expect(h.state.clientOptions).toEqual([{ apiKey: 'rk_test' }])
@@ -289,9 +321,87 @@ describe('create', () => {
       create: { memoryMiB: 2048, diskMiB: 10240, timeoutSeconds: 600, region: 'us-east', funding: 'trial' },
     }).sandbox.create()
     expect(calls('sandboxes.create')[0].args[0]).toEqual({
-      memoryGB: 2,
-      diskGB: 10,
+      memoryGB: 2.147483648,
+      diskGB: 10.73741824,
       deleteAfterSeconds: 600,
+    })
+  })
+
+  it("sends Runtime's cpu class, from the config or per call, and refuses any other", async () => {
+    await provider({ create: { cpu: 'max' } }).sandbox.create()
+    await provider().sandbox.create({ cpu: 'max', vcpus: 2 } as never)
+    await provider({ create: { cpu: 'max' } }).sandbox.create({ cpu: 'standard' } as never)
+    const bodies = calls('sandboxes.create').map((call) => call.args[0])
+    expect(bodies[0]).toEqual({ cpu: 'max', deleteAfterSeconds: 1800 })
+    expect(bodies[1]).toEqual({ cpu: 'max', vcpu: 2, deleteAfterSeconds: 1800 })
+    expect(bodies[2]).toEqual({ cpu: 'standard', deleteAfterSeconds: 1800 })
+    await expect(provider().sandbox.create({ cpu: 'fast' } as never)).rejects.toThrow(/standard' or 'max/)
+    expect(calls('sandboxes.create')).toHaveLength(3)
+  })
+
+  it("sends Runtime's own create fields given per call, over the configured ones", async () => {
+    await provider({ create: { user: 'root', idlePauseSeconds: 300 } }).sandbox.create({
+      idlePauseSeconds: 0,
+      autoWake: false,
+      restoreHistoryDays: 7,
+      deleteProtection: true,
+      maxCost: '5.00',
+      doors: [],
+      copies: 2,
+      makePassword: true,
+      getOrCreate: true,
+      memoryGB: 4,
+      diskGB: 20,
+    } as never)
+    expect(calls('sandboxes.create')[0].args[0]).toEqual({
+      user: 'root',
+      idlePauseSeconds: 0,
+      autoWake: false,
+      restoreHistoryDays: 7,
+      deleteProtection: true,
+      maxCost: '5.00',
+      doors: [],
+      copies: 2,
+      makePassword: true,
+      getOrCreate: true,
+      memoryGB: 4,
+      diskGB: 20,
+      deleteAfterSeconds: 1800,
+    })
+  })
+
+  it("never sends ComputeSDK's own create options, nor other providers' native ones", async () => {
+    await provider().sandbox.create({
+      ephemeral: true,
+      ports: [3000],
+      cpu: 2,
+      memory: 4096,
+      resources: { vcpus: 2 },
+      size: 'small',
+      cpuType: 'zen3',
+      // Generic names other adapters read in their own shapes: Runtime takes these from config.create only.
+      network: 'none',
+      run: ['echo hi'],
+      user: 'alice',
+      secrets: ['TOKEN'],
+      start: 'npm start',
+      env: { A: '1' },
+      files: { '/a': 'b' },
+      labels: { team: 'a' },
+      networks: ['n'],
+      schedule: '* * * * *',
+      source: 'x',
+      deleteAfterSeconds: 0,
+    } as never)
+    expect(calls('sandboxes.create')[0].args[0]).toEqual({ deleteAfterSeconds: 1800 })
+  })
+
+  it('mounts one volume at create, by ID or name', async () => {
+    await provider().sandbox.create({
+      volumes: [{ volume: 'cache', mountPath: '/mnt/cache' }],
+    } as never)
+    expect(calls('sandboxes.create')[0].args[0]).toMatchObject({
+      volumes: [{ volume: 'cache', path: '/mnt/cache' }],
     })
   })
 
@@ -315,7 +425,7 @@ describe('create', () => {
   })
 
   it('rejects a non-positive timeout before creating anything', async () => {
-    await expect(provider().sandbox.create({ timeout: 0 })).rejects.toThrow(/positive finite/)
+    await expect(provider().sandbox.create({ timeout: 0 })).rejects.toMatchObject({ code: 'invalid' })
     expect(calls('sandboxes.create')).toHaveLength(0)
   })
 
@@ -328,8 +438,11 @@ describe('create', () => {
 })
 
 describe('runCommand', () => {
-  it('applies create-time envs to every command, under the command env', async () => {
-    const sandbox = await provider().sandbox.create({ envs: { A: '1', B: '2' } })
+  it('gives create-time envs to the sandbox itself, and sends only the command env per command', async () => {
+    const sandbox = await provider({ create: { env: { C: '0' } } }).sandbox.create({
+      envs: { A: '1', B: '2' },
+    })
+    expect(calls('sandboxes.create')[0].args[0]).toMatchObject({ env: { C: '0', A: '1', B: '2' } })
     await sandbox.runCommand('echo "$A $B"', {
       env: { B: 'override' },
       cwd: '/workspace',
@@ -338,14 +451,39 @@ describe('runCommand', () => {
 
     expect(calls('exec')[0].args).toEqual([
       'echo "$A $B"',
-      { cwd: '/workspace', env: { A: '1', B: 'override' }, timeoutSeconds: 5 },
+      { cwd: '/workspace', env: { B: 'override' }, timeoutSeconds: 5 },
     ])
   })
 
-  it('does not carry create-time envs to a sandbox reached by getById', async () => {
-    const sandbox = await provider().sandbox.getById('sbx_other')
+  it("sends envs past Runtime's create cap (32 vars, 32768 bytes) with every command, as 0.1.x did", async () => {
+    const many = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`V${i}`, String(i)]))
+    const byCount = await provider({ create: { env: { C: '0' } } }).sandbox.create({ envs: many })
+    const big = { A: 'x'.repeat(32_768) }
+    const byBytes = await provider().sandbox.create({ envs: big })
+    const [first, second] = calls('sandboxes.create').map((call) => call.args[0])
+    expect(first).toEqual({ env: { C: '0' }, deleteAfterSeconds: 1800 })
+    expect(second).toEqual({ deleteAfterSeconds: 1800 })
+    await byCount.runCommand('true', { env: { V0: 'override' } })
+    await byBytes.runCommand('true', { background: true })
+    expect(calls('exec')[0].args).toEqual(['true', { env: { ...many, V0: 'override' } }])
+    expect(calls('spawn')[0].args).toEqual(['true', { env: big }])
+  })
+
+  it('sends envs that fill the cap exactly on the create', async () => {
+    const full = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`V${i}`, String(i)]))
+    await provider().sandbox.create({ envs: full })
+    await provider().sandbox.create({ envs: { A: 'x'.repeat(32_767) } })
+    const [first, second] = calls('sandboxes.create').map((call) => call.args[0])
+    expect(first).toMatchObject({ env: full })
+    expect(second).toMatchObject({ env: { A: 'x'.repeat(32_767) } })
+  })
+
+  it('runs a sandbox reached by getById as its create did: Runtime holds its env', async () => {
+    const created = await provider().sandbox.create({ envs: { A: '1' } })
+    const sandbox = await provider().sandbox.getById(created.sandboxId)
+    await created.runCommand('true')
     await sandbox?.runCommand('true')
-    expect(calls('exec')[0].args).toEqual(['true', {}])
+    expect(calls('exec').map((call) => call.args)).toEqual([['true', {}], ['true', {}]])
   })
 
   it('reports a timed-out command as exit code 124', async () => {
@@ -379,7 +517,7 @@ describe('runCommand', () => {
 
     expect(result.exitCode).toBe(0)
     expect(calls('exec')).toHaveLength(0)
-    expect(calls('spawn')[0].args).toEqual(['sleep 1', { env: { A: '1' } }])
+    expect(calls('spawn')[0].args).toEqual(['sleep 1', {}])
   })
 
   it('streams through Runtime rather than the in-sandbox bridge', async () => {
@@ -462,7 +600,8 @@ describe('lifecycle', () => {
       provider: 'runtime',
       status: 'stopped',
       timeout: 60_000,
-      metadata: { state: 'paused', vcpu: 2, memoryMiB: 4096, diskMiB: 10240 },
+      // Runtime's 4 GB and 10 GB (10^9 bytes) in MiB.
+      metadata: { state: 'paused', vcpu: 2, memoryMiB: 3815, diskMiB: 9537 },
     })
     expect(info.createdAt.toISOString()).toBe('2026-09-25T00:00:00.000Z')
 
@@ -480,6 +619,87 @@ describe('lifecycle', () => {
   it('reads the lifetime of a sandbox reached by getById from its deleteAt', async () => {
     const sandbox = await provider().sandbox.getById('sbx_live')
     expect((await sandbox!.getInfo()).timeout).toBe(1_800_000)
+  })
+})
+
+describe('lifetime', () => {
+  it('declares an unbounded lifetime with a 30-minute default', () => {
+    expect(provider().instances.lifetime).toEqual({ unbounded: true, defaultMs: 1_800_000, extendable: true })
+  })
+
+  it('sends a long timeout as deleteAfterSeconds, and one past ten years as 0 (kept until deleted)', async () => {
+    await provider().sandbox.create({ timeout: 72 * 3_600_000 })
+    await provider().sandbox.create({ timeout: 11 * 365 * 86_400_000 })
+    const bodies = calls('sandboxes.create').map((call) => call.args[0] as { deleteAfterSeconds?: number })
+    expect(bodies.map((b) => b.deleteAfterSeconds)).toEqual([259_200, 0])
+  })
+
+  it('reports 0 as the lifetime of a sandbox kept until deleted', async () => {
+    h.state.undated.add('sbx_kept')
+    const sandbox = await provider().sandbox.getById('sbx_kept')
+    expect((await sandbox!.getInfo()).timeout).toBe(0)
+  })
+
+  it('pauses and resumes with memory kept', async () => {
+    const p = provider()
+    expect(p.instances.pause).toEqual({ memory: true })
+    const sandbox = await p.sandbox.create()
+    await sandbox.pause!()
+    await sandbox.resume!()
+    expect(calls('pause').map((c) => c.args)).toEqual([['sbx_new']])
+    expect(calls('resume').map((c) => c.args)).toEqual([['sbx_new']])
+  })
+
+  it('moves the current deleteAt ms later in whole seconds, and takes the end off past ten years', async () => {
+    // deleteAt is 00:30; at 00:10 there are 20 minutes left.
+    vi.useFakeTimers({ now: Date.parse('2026-09-25T00:10:00.000Z'), toFake: ['Date'] })
+    try {
+      const sandbox = await provider().sandbox.create({ timeout: 60_000 })
+      await sandbox.extendLifetime!(1_500)
+      // Shorter than the time left: still added, never shortened.
+      await sandbox.extendLifetime!(60_000)
+      await sandbox.extendLifetime!(20 * 365 * 86_400_000)
+      expect(calls('refresh').length).toBeGreaterThanOrEqual(3)
+      expect(calls('update').map((call) => call.args)).toEqual([
+        ['sbx_new', { deleteAfterSeconds: 1_202 }],
+        ['sbx_new', { deleteAfterSeconds: 1_260 }],
+        ['sbx_new', { deleteAfterSeconds: 0 }],
+      ])
+      // getInfo then reads the renewed lifetime from deleteAt, not the create timeout.
+      expect((await sandbox.getInfo()).timeout).toBe(1_800_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports deleteAt as getExpiresAt, null when kept until deleted, and extend sends what is left plus ms', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-09-25T00:10:00.000Z'), toFake: ['Date'] })
+    try {
+      const sandbox = await provider().sandbox.create()
+      const expires = await sandbox.getExpiresAt!()
+      expect(expires).toEqual(new Date('2026-09-25T00:30:00.000Z'))
+      await sandbox.extendLifetime!(60_000)
+      const sent = (calls('update').at(-1)!.args[1] as { deleteAfterSeconds: number }).deleteAfterSeconds
+      expect(Date.now() + sent * 1000).toBe(expires!.getTime() + 60_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    h.state.undated.add('sbx_kept')
+    const kept = await provider().sandbox.getById('sbx_kept')
+    expect(await kept!.getExpiresAt!()).toBeNull()
+  })
+
+  it('leaves a sandbox kept until deleted without an end', async () => {
+    h.state.undated.add('sbx_kept')
+    const sandbox = await provider().sandbox.getById('sbx_kept')
+    await sandbox!.extendLifetime!(60_000)
+    expect(calls('update')).toHaveLength(0)
+  })
+
+  it('rejects a non-positive extension', async () => {
+    const sandbox = await provider().sandbox.create()
+    await expect(sandbox.extendLifetime!(0)).rejects.toThrow(/positive/)
+    expect(calls('update')).toHaveLength(0)
   })
 })
 
@@ -559,10 +779,11 @@ describe('snapshots', () => {
       metadata: { step: 'three' },
     })
 
-    expect(calls('snapshot')[0].args).toEqual([
-      'sbx_live',
-      { name: 'base', labels: { step: 'three' } },
+    // One call: the snapshot, with no read of the sandbox before it.
+    expect(calls('sandboxes.snapshot').map((call) => call.args)).toEqual([
+      ['sbx_live', { name: 'base', labels: { step: 'three' } }],
     ])
+    expect(calls('sandboxes.get')).toHaveLength(0)
     expect(snapshot).toMatchObject({
       id: 'snp_1',
       provider: 'runtime',

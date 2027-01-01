@@ -94,6 +94,10 @@ interface LelantosConfig {
 }
 ```
 
+### Lifetime
+
+A sandbox lives 300,000 ms by default (`timeout`). `instance.extendLifetime(ms)` moves its current end time (`endAt`) `ms` later. No maximum lifetime is declared. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
+
 ### Supported Operations
 
 | Method       | Supported | Notes                                                                                                                                    |

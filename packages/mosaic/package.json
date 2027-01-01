@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/mosaic",
-  "version": "0.1.41",
+  "version": "0.1.47",
   "description": "Mosaic sandbox adapter for ComputeSDK. Run code in Firecracker-based sandboxes.",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -11,6 +11,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [

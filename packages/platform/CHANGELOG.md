@@ -1,5 +1,128 @@
 # @computesdk/platform
 
+## 0.2.38
+
+### Patch Changes
+
+- Updated dependencies [24ff1e6]
+  - computesdk@4.2.9
+
+## 0.2.37
+
+### Patch Changes
+
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+  - computesdk@4.2.8
+
+## 0.2.36
+
+### Patch Changes
+
+- Updated dependencies [b78ab4f]
+  - computesdk@4.2.7
+
+## 0.2.35
+
+### Patch Changes
+
+- Updated dependencies [93b483c]
+  - computesdk@4.2.6
+
+## 0.2.34
+
+### Patch Changes
+
+- Updated dependencies [2986d38]
+  - computesdk@4.2.5
+
+## 0.2.33
+
+### Patch Changes
+
+- Updated dependencies [ebfa1a0]
+  - computesdk@4.2.4
+
+## 0.2.32
+
+### Patch Changes
+
+- Updated dependencies [67caf06]
+  - computesdk@4.2.3
+
+## 0.2.31
+
+### Patch Changes
+
+- Updated dependencies [93c4a41]
+  - computesdk@4.2.2
+
+## 0.2.30
+
+### Patch Changes
+
+- 24f2d0e: Add sandbox compose options (`template`, `modules`, `connections`, `repos`, `prompt`, `setupScript`) to the platform SDK and `compute new` / `compute instances create`, and add `templates` (CRUD + `build`) and `connections` commands under both `compute instances` and top-level `compute`.
+- Updated dependencies [24f2d0e]
+  - computesdk@4.2.1
+
+## 0.2.29
+
+### Patch Changes
+
+- Updated dependencies [1d795be]
+  - computesdk@4.2.0
+
+## 0.2.28
+
+### Patch Changes
+
+- Updated dependencies [c742c3c]
+  - computesdk@4.1.40
+
+## 0.2.27
+
+### Patch Changes
+
+- Updated dependencies [8f589e5]
+- Updated dependencies [70490b6]
+- Updated dependencies [ff04748]
+  - computesdk@4.1.39
+
+## 0.2.26
+
+### Patch Changes
+
+- Updated dependencies [34e2008]
+  - computesdk@4.1.38
+
+## 0.2.25
+
+### Patch Changes
+
+- computesdk@4.1.37
+
+## 0.2.24
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+
+## 0.2.23
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+
+## 0.2.22
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+
 ## 0.2.21
 
 ### Patch Changes

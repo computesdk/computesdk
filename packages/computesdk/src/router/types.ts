@@ -17,19 +17,32 @@ export interface SandboxSummary {
   label: string | null;
   provider: string | null;
   providerSandboxId: string | null;
-  status: 'creating' | 'running' | 'destroyed' | string;
+  status: 'creating' | 'running' | 'paused' | 'destroyed' | string;
   placementAttempts: unknown[];
   commandCount: number;
   secrets: string[];
   /** The `boot.image` asked for, and what the provider actually booted. */
   requestedImage: string | null;
   image: string | null;
+  /**
+   * The provider region the sandbox was placed in, when the platform knows
+   * it. Absent from servers that predate it; `attach.region` carries it
+   * there for your own-key sandboxes.
+   */
+  region?: string | null;
   createdAt: string;
   lastCommandAt: string | null;
   destroyedAt: string | null;
   destroyError: string | null;
   /** The sandbox's configured timeout, when one was set at create. */
   timeoutMs: number | null;
+  /** When the current pause began; null unless paused. Absent from older servers. */
+  pausedAt?: string | null;
+  /** Time spent in completed pauses, in ms. Paused time is billed as storage,
+   * not compute, and doesn't count toward `timeoutMs`. */
+  pausedMs?: number;
+  /** Disk storage charged for completed pauses (managed-account sandboxes only). */
+  pausedStorageUsd?: number;
   /** How the sandbox was placed — source (`house`: a ComputeSDK managed
    * account, billed from credit; `own-key`: the org's BYOK key), the
    * requested platform `size`, and the rate. */
@@ -52,6 +65,11 @@ export interface SandboxSummary {
 export interface SandboxDetail extends SandboxSummary {
   /** BYOK direct-attach descriptor — null on managed accounts and ambient providers. */
   attach: { provider: string; providerSandboxId: string; region: string | null } | null;
+  /**
+   * Whether the create asked for the SDK's egress router. `null` or absent:
+   * unknown (an older sandbox or platform), so `getById` still probes.
+   */
+  egress?: boolean | null;
 }
 
 export interface SandboxProcess {
@@ -73,6 +91,8 @@ export interface SandboxProcess {
 export interface SandboxProcessStatus extends SandboxProcess {
   stdout: string;
   stderr: string;
+  /** True when `stdout`/`stderr` are only the tail of the job's output. */
+  truncated?: boolean;
   stdoutBytes?: number | null;
   stderrBytes?: number | null;
 }
@@ -84,6 +104,13 @@ export interface CommandResult {
   durationMs: number;
   stdout: string;
   stderr: string;
+  /** Each stream is cut to its last 1 MiB; true when either was. Absent from older servers. */
+  truncated?: boolean;
+  /** Bytes each stream held before any cut. */
+  stdoutBytes?: number;
+  stderrBytes?: number;
+  /** The command was killed at its timeout (exit code 124). Absent from older servers. */
+  timedOut?: boolean;
 }
 
 export interface FileEntry {
@@ -175,4 +202,112 @@ export interface SandboxPlan {
 export interface SandboxPlanResponse {
   dryRun: true;
   plan: SandboxPlan;
+}
+
+/**
+ * A sandbox group — POST /api/v1/sandboxes/groups and GET/DELETE
+ * /api/v1/sandboxes/groups/{id}: `count` sandboxes created together and
+ * handed back once they are ready (benchmarks-platform
+ * docs/2026-12-17-sandbox-groups.md).
+ */
+export interface SandboxGroupView {
+  id: string;
+  /** starting → ready (count ready) | partial (deadline, some ready) | failed (none, or a refusal no retry fixes) | released (DELETE). */
+  state: 'starting' | 'ready' | 'partial' | 'failed' | 'released';
+  count: number;
+  spares: number;
+  readyTimeoutMs: number;
+  /** Stragglers and failed creates are replaced until the deadline. */
+  replace: boolean;
+  deadline: string;
+  maxAttempts: number;
+  /** Creates started so far, replacements included. */
+  attempts: number;
+  counts: { starting: number; ready: number; failed: number; released: number };
+  /** A refusal no retry fixes (credit, routing rules, access, a size nothing sells): the group stopped. */
+  failure: { status: number; message: string; code?: string } | null;
+  /** Why member creates failed, most common first. */
+  errors?: { message: string; count: number }[];
+  /** The ready sandboxes the group keeps. */
+  sandboxes: SandboxSummary[];
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+/** The group fields `compute.instances.createMany` takes beside ordinary create options. */
+export interface SandboxGroupOptions {
+  /** Ready sandboxes to hand back (1–1000). */
+  count: number;
+  /** Extra sandboxes started alongside; the first `count` ready are kept, the rest destroyed. */
+  spares?: number;
+  /** How long one sandbox may take to be ready (ms, default 60000). */
+  readyTimeoutMs?: number;
+  /** Replace stragglers and failed creates until this (ms); then keep what's ready. */
+  deadlineMs?: number;
+  /** Most creates the group may start, replacements included. */
+  maxAttempts?: number;
+}
+
+/** A model gateway connection reference attached to a sandbox or template. */
+export interface SandboxConnectionEntry {
+  id: string;
+  model?: string;
+}
+
+/** Accepted input shape for a connection reference ("openrouter" or { id, model }). */
+export type SandboxConnectionInput = string | SandboxConnectionEntry;
+
+/** GET /api/v1/sandboxes/connections response shape. */
+export interface SandboxConnectionCatalog {
+  gateways: Array<{
+    id: string;
+    name: string;
+    connected: boolean;
+    plan: boolean;
+    wires: Array<'chat' | 'responses' | 'anthropic'>;
+    defaultModels: string[];
+  }>;
+  subscriptions: Array<{
+    id: 'claude' | 'chatgpt';
+    name: string;
+    connected: boolean;
+    account: string | null;
+  }>;
+  github: {
+    connected: boolean;
+    repoCount: number;
+    repos: string[];
+  };
+}
+
+/** A built-in starter or organization sandbox template (/api/v1/sandbox-templates). */
+export interface SandboxTemplate {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  builtIn: boolean;
+  baseImage: string | null;
+  size: string | null;
+  timeoutMs: number | null;
+  modules: string[];
+  setupScript: string | null;
+  ports: number[];
+  secretNames: string[];
+  connections: SandboxConnectionEntry[];
+  env: Record<string, string>;
+  requiredCapabilities: string[];
+  persistent: boolean;
+  specHash: string;
+  cachedSnapshotId: string | null;
+  cachedSnapshotOwned: boolean;
+  cacheReady: boolean;
+  cacheStatus: 'none' | 'building' | 'ready' | 'failed';
+  cacheError: string | null;
+  warmPoolTarget: number;
+  warmPoolMaxIdleMs: number;
+  warmPoolMinBalanceMicroUsd: number | null;
+  warmPoolBanked: number;
+  createdAt: string | null;
+  updatedAt: string | null;
 }

@@ -102,3 +102,50 @@ describe('daytona-v0 sizeClass', () => {
     expect(provider().regions.support()).toMatchObject({ placement: 'selectable', regions: { us: ['us'] } });
   });
 });
+
+describe('daytona-v0 lifetime', () => {
+  beforeEach(() => { vi.resetAllMocks(); });
+
+  it('declares no default deadline and moves an existing TTL ms later, in whole minutes from now', async () => {
+    const now = Date.parse('2026-01-01T00:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      const setTtl = vi.fn().mockResolvedValue(undefined);
+      const refreshData = vi.fn().mockResolvedValue(undefined);
+      const handle: any = { id: 'sb-test', autoDestroyAt: '2026-01-01T00:05:00Z', setTtl, refreshData };
+      mocks.create.mockResolvedValue(handle);
+      const p = provider();
+      expect(p.instances.lifetime).toEqual({ unbounded: true, extendable: true });
+      const sandbox: any = await p.instances.create({ timeout: 300_000 });
+      await sandbox.extendLifetime(90_000);
+      expect(refreshData).toHaveBeenCalled();
+      expect(setTtl).toHaveBeenLastCalledWith(7);
+      // Due in 10 hours, extended 1 minute: not shortened to 1 minute.
+      handle.autoDestroyAt = '2026-01-01T10:00:00Z';
+      await sandbox.extendLifetime(60_000);
+      expect(setTtl).toHaveBeenLastCalledWith(601);
+      // A deadline already passed counts from now.
+      handle.autoDestroyAt = '2025-12-31T23:00:00Z';
+      await sandbox.extendLifetime(1);
+      expect(setTtl).toHaveBeenLastCalledWith(1);
+      // getExpiresAt reads the same autoDestroyAt; extend sends it plus ms, as minutes from now.
+      handle.autoDestroyAt = '2026-01-01T00:30:00Z';
+      const end = await sandbox.getExpiresAt();
+      expect(end).toEqual(new Date('2026-01-01T00:30:00Z'));
+      await sandbox.extendLifetime(10 * 60_000);
+      expect(setTtl.mock.calls.at(-1)[0] * 60_000).toBe(end.getTime() + 10 * 60_000 - now);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a sandbox without a TTL alone', async () => {
+    const setTtl = vi.fn();
+    const refreshData = vi.fn().mockResolvedValue(undefined);
+    mocks.create.mockResolvedValue({ id: 'sb-test', setTtl, refreshData });
+    const sandbox: any = await provider().instances.create({});
+    await sandbox.extendLifetime(600_000);
+    expect(setTtl).not.toHaveBeenCalled();
+    expect(await sandbox.getExpiresAt()).toBeNull();
+  });
+});

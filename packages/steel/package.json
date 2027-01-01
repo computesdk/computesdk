@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/steel",
-  "version": "0.2.41",
+  "version": "0.2.45",
   "description": "Steel browser adapter for ComputeSDK. Create cloud browser sessions and connect over CDP.",
   "author": "Garrison",
   "license": "MIT",
@@ -33,7 +33,7 @@
     "computesdk": "workspace:*",
     "dotenv": "^16.0.0",
     "playwright-core": "^1.40.0",
-    "steel-sdk": "^0.18.0"
+    "steel-sdk": "^0.26.0"
   },
   "keywords": [
     "computesdk",

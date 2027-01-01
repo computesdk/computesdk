@@ -318,6 +318,25 @@ describe('quiet and verbose output', () => {
     }
   });
 
+  it('create --os sends the standard OS and refuses anything else before a request', async () => {
+    post.mockResolvedValue({ sandbox });
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const create = (...args: string[]) => buildProgram().parseAsync(['sandboxes', 'create', '-q', '--no-use', ...args], { from: 'user' });
+    try {
+      await create('--os', 'macos');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { os: 'macos' });
+      await create('--os', ' MacOS ', '--provider', 'tuist');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['tuist'], os: 'macos' });
+      post.mockClear();
+      for (const value of ['darwin', 'windows', 'mac']) await create('--os', value).catch(() => undefined);
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+  });
+
 
   it('create --managed / --byok override the router mode for one create; --order stays hidden', async () => {
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -340,6 +359,9 @@ describe('quiet and verbose output', () => {
       const help = sandboxes.commands.find((c) => c.name() === 'create')!.helpInformation();
       expect(help).toContain('--managed');
       expect(help).not.toContain('--order');
+      // Both spellings, and a Mac's own rule: no --size gets the smallest Mac, not medium.
+      expect(help).toContain('large (lg)');
+      expect(help.replace(/\s+/g, ' ')).toContain('smallest Mac');
     } finally {
       out.mockRestore();
       err.mockRestore();
@@ -361,6 +383,16 @@ describe('quiet and verbose output', () => {
       post.mockResolvedValueOnce({ sandbox });
       await buildProgram().parseAsync(['new', 'daytona', '--e2b', '--managed', '--size', 'large', '-q', '--no-use'], { from: 'user' });
       expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['daytona', 'e2b'], byok: 'off', size: 'large' });
+      // Either spelling, in any case, is sent by the platform's name; an unknown size never reaches the API.
+      post.mockResolvedValueOnce({ sandbox });
+      await buildProgram().parseAsync(['new', '--size', 'lg', '-q', '--no-use'], { from: 'user' });
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { size: 'large' });
+      post.mockResolvedValueOnce({ sandbox });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--size', 'XL', '-q', '--no-use'], { from: 'user' });
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { size: 'xlarge' });
+      post.mockClear();
+      await buildProgram().parseAsync(['sandboxes', 'create', '--size', 'huge', '-q', '--no-use'], { from: 'user' }).catch(() => undefined);
+      expect(post).not.toHaveBeenCalled();
       post.mockClear();
       await buildProgram().parseAsync(['new', '--vercel', '--provider', 'e2b', '-q', '--no-use'], { from: 'user' }).catch(() => undefined);
       expect(post).not.toHaveBeenCalled();

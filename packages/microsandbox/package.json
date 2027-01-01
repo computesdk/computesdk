@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/microsandbox",
-  "version": "0.1.44",
+  "version": "0.1.49",
   "description": "Microsandbox adapter for ComputeSDK. Run code in microVM sandboxes on local or cloud backends.",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -11,6 +11,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [
@@ -32,7 +37,7 @@
   "dependencies": {
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
-    "microsandbox": "^0.8.5"
+    "microsandbox": "^0.8.7"
   },
   "devDependencies": {
     "@computesdk/test-utils": "workspace:*",

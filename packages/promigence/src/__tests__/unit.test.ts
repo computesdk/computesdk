@@ -6,10 +6,10 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { compute } from 'computesdk';
-import { AuthError, EnvFailedError, PromigenceError } from '@promigence/sdk';
-import { promigence } from '../index';
+import { AuthError, EnvFailedError, PreviewsUnavailableError, PromigenceError } from '@promigence/sdk';
+import { promigence, promigenceMetadata } from '../index';
 import type { PromigenceConfig, PromigenceInstance } from '../index';
 import { FakeClient } from './fake-client';
 import type { FakeOptions } from './fake-client';
@@ -160,17 +160,51 @@ describe('promigence provider (unit, fake client)', () => {
     await expect(sandbox.filesystem.mkdir('/root/x')).rejects.toThrow('Promigence mkdir of /root/x failed (exit 1): mkdir: Permission denied');
   });
 
-  it('getUrl: throws a clear error and sends nothing', async () => {
+  it('getUrl: mints a preview URL once per port and reuses it', async () => {
     const { client, c } = setup();
     const sandbox = await c.instances.create();
-    const before = client.calls.length;
+    const url = await sandbox.getUrl({ port: 3000 });
+    expect(url).toMatch(/^https:\/\/tok\d+\.preview\.test\/$/);
+    expect(client.last('ports.expose').slice(1, 2)).toEqual([3000]);
+    expect(await sandbox.getUrl({ port: 3000 })).toBe(url);
+    expect(client.names().filter((n) => n === 'ports.expose')).toHaveLength(1);
+    // A different port gets its own URL.
+    expect(await sandbox.getUrl({ port: 8080 })).not.toBe(url);
+    expect(client.names().filter((n) => n === 'ports.expose')).toHaveLength(2);
+  });
+
+  it('getUrl: protocol replaces the scheme', async () => {
+    const { c } = setup();
+    const sandbox = await c.instances.create();
+    expect(await sandbox.getUrl({ port: 8080, protocol: 'wss' })).toMatch(/^wss:\/\/tok\d+\.preview\.test\/$/);
+    expect(await sandbox.getUrl({ port: 8080, protocol: 'wss:' })).toMatch(/^wss:\/\/tok\d+\.preview\.test\/$/);
+  });
+
+  it('getUrl: an expired URL for the port is not reused', async () => {
+    const { client, c } = setup();
+    const sandbox = await c.instances.create();
+    client.portsStore.set(sandbox.instanceId, [
+      { sandbox_id: sandbox.instanceId, port: 3000, token: 'old', url: 'https://old.preview.test/', expires_unix_ns: 1 },
+    ]);
+    const url = await sandbox.getUrl({ port: 3000 });
+    expect(url).not.toContain('old');
+    expect(client.names()).toContain('ports.expose');
+  });
+
+  it('getUrl: previews switched off for the account is a clear UnsupportedError', async () => {
+    const { c } = setup({ fail: { ports: new PreviewsUnavailableError() } });
+    const sandbox = await c.instances.create();
     await expect(sandbox.getUrl({ port: 3000 })).rejects.toMatchObject({
       name: 'UnsupportedError',
       code: 'unsupported',
-      message: expect.stringContaining('Promigence does not offer preview URLs yet'),
+      message: expect.stringContaining('Preview URLs are switched off for this Promigence account'),
     });
-    await expect(sandbox.getUrl({ port: 8080, protocol: 'wss' })).rejects.toThrow(/port 8080/);
-    expect(client.calls.length).toBe(before);
+  });
+
+  it('getUrl: another Promigence error names the operation', async () => {
+    const { c } = setup({ fail: { ports: new AuthError('bad key', 'Check PROMIGENCE_API_KEY.') } });
+    const sandbox = await c.instances.create();
+    await expect(sandbox.getUrl({ port: 3000 })).rejects.toThrow(/Promigence preview URL for port 3000 failed/);
   });
 
   it("getInfo: the sandbox's state folds into running | stopped", async () => {
@@ -679,5 +713,79 @@ describe('promigence provider (unit, fake client)', () => {
     expect(r.exitCode).toBe(0);
     expect(arg(client.last('sandboxes.exec'), 1).sh).toBe(cmd);
     expect(new TextDecoder().decode(client.fs.get('/tmp/job.sh')?.data)).toBe(script);
+  });
+
+  it('lifetime: declares the 1 h every account gets, 24 h on Dedicated in maxMsByPlan, and extends', () => {
+    expect(setup().provider.instances.lifetime).toEqual({
+      maxMs: 3_600_000,
+      maxMsByPlan: { 'pay-as-you-go': 3_600_000, dedicated: 86_400_000 },
+      extendable: true,
+    });
+  });
+
+  it('lifetime: a long create or config timeout goes to timeoutMs as is', async () => {
+    const { client, c } = setup({}, { timeout: 48 * 3_600_000 });
+    await c.instances.create({ timeout: 20 * 3_600_000 });
+    expect(arg(client.last('runs.start'), 0).timeoutMs).toBe(20 * 3_600_000);
+    await c.instances.create();
+    expect(arg(client.last('runs.start'), 0).timeoutMs).toBe(48 * 3_600_000);
+  });
+
+  it('lifetime: a stated plan declares its maximum', () => {
+    expect(setup({}, { lifetimePlan: 'dedicated' }).provider.instances.lifetime).toEqual({ maxMs: 86_400_000, extendable: true });
+    expect(promigenceMetadata({ lifetimePlan: 'dedicated' }).sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: true });
+  });
+
+  /** A sandbox created with a 5-minute timeout, in a fake whose account caps sessions at `maxSessionS`. */
+  async function running(maxSessionS?: number) {
+    const { client, c } = setup({ maxSessionS });
+    const sandbox = await c.instances.create({ timeout: 300_000 });
+    client.store.get(sandbox.instanceId)!.elapsed_ms = 120_000;
+    const patched = () => client.calls.filter((call) => call.name === 'sandboxes.patch').map((call) => arg(call.args, 1).timeoutMs);
+    return { client, sandbox, patched };
+  }
+
+  it('extendLifetime: adds ms to the total running time the sandbox is bound to', async () => {
+    const { sandbox, patched } = await running();
+    await sandbox.extendLifetime!(600_000.4);
+    expect(patched()).toEqual([900_001]);
+    // Read fresh: a second extension adds to the first.
+    await sandbox.extendLifetime!(60_000);
+    expect(patched()).toEqual([900_001, 960_001]);
+  });
+
+  it('extendLifetime: adds ms to a deadline further out than ms, never shortening it', async () => {
+    const { client, sandbox, patched } = await running();
+    client.store.get(sandbox.instanceId)!.timeout_ms = 7_200_000;
+    await sandbox.extendLifetime!(10_000);
+    expect(patched()).toEqual([7_210_000]);
+  });
+
+  it("extendLifetime: passes an extension past the account's session limit through, for Promigence to judge", async () => {
+    const { sandbox, patched } = await running(3600);
+    await sandbox.extendLifetime!(86_400_000);
+    expect(patched()).toEqual([86_700_000]);
+  });
+
+  it('extendLifetime: refuses when the sandbox does not report its timeout', async () => {
+    const { client, sandbox, patched } = await running();
+    delete client.store.get(sandbox.instanceId)!.timeout_ms;
+    await expect(sandbox.extendLifetime!(60_000)).rejects.toThrow(/does not report its timeout/);
+    await expect(sandbox.getExpiresAt!()).rejects.toThrow(/deadline is unknown/);
+    expect(patched()).toEqual([]);
+  });
+
+  it('getExpiresAt: now plus timeout_ms - elapsed_ms, and extend moves it ms later', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2030-01-02T03:00:00Z') });
+    try {
+      const { client, sandbox, patched } = await running();
+      const expires = await sandbox.getExpiresAt!();
+      expect(expires).toEqual(new Date(Date.now() + 180_000)); // 300 s timeout, 120 s run
+      await sandbox.extendLifetime!(60_000);
+      client.store.get(sandbox.instanceId)!.timeout_ms = patched()[0] as number;
+      expect((await sandbox.getExpiresAt!())!.getTime()).toBe(expires!.getTime() + 60_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

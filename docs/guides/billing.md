@@ -1,7 +1,7 @@
 # Pricing and billing
 
-Start with $5 in free compute credit. Managed compute uses your organization's
-ComputeSDK credits; you do not need a provider account.
+Managed compute uses your organization's ComputeSDK credits. You can use
+managed providers without a provider account.
 
 ## Managed compute
 

@@ -104,14 +104,14 @@ Per-sandbox `image`, `templateId`, `runtime` (`node` or `python`), `snapshotId`,
 | `create`, `getById`, `list`, `destroy` | Yes | Yes |
 | `runCommand` and live output callbacks | Yes | Yes |
 | `startProcess` | Native | Shell fallback |
-| `pause` / `resume` | Yes (memory preserved) | Not available |
+| `pause` / `resume` | Yes (memory preserved) | Yes (disk preserved, `ephemeral: false`) |
 | `filesystem` | Yes | Yes |
 | `volume` | Yes (directory or `kind: 'disk'`) | Yes (directory volumes, GiB quotas) |
-| `snapshot` | Yes (live full memory + fork) | Yes (disk-only, `ephemeral: false`) |
+| `snapshot` | Yes (live full memory + fork) | Yes (live disk + fork) |
 | `getInfo` | Yes | Yes |
 | `getUrl` | Yes (pre-declared ports) | Not available |
 
-Sandboxes are ephemeral by default and are deleted when they stop, with a 15-minute default idle timeout. Set `ephemeral: false` to retain a sandbox after stopping (required for cloud disk snapshots), and pass `timeout` (in milliseconds) to override the idle and default command timeout.
+Sandboxes are ephemeral by default and are deleted when they stop, with a 15-minute default idle timeout. Set `ephemeral: false` to retain a sandbox after stopping (required to snapshot a stopped cloud sandbox, or on older cloud backends without live capture), and pass `timeout` (in milliseconds) to override the idle and default command timeout.
 
 ## License
 

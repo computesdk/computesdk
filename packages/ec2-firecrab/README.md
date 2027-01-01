@@ -65,7 +65,8 @@ await provider.instances.destroy(sandbox.instanceId);
 - **Exec is SSH** — `runCommand` uses the per-VM managed SSH key (`GET /api/vms/{id}/ssh-key`) and the guest's sshd. Off-host callers must set `sshProxyCommand` since guest bridge IPs are only routable from the host. A `computesdk-runtime` guest agent is planned to replace this with the standard HTTP exec/fs surface.
 - **No filesystem block yet** — file ops fall back to "not supported"; they run over SSH today and land formally with runtime injection.
 - **No `getUrl`/preview URLs** — guest port publishing is not wired yet.
-- **No snapshots, pause/resume, or `background` mode** — current firecrab builds don't expose these endpoints.
+- **No snapshots or `background` mode** — firecrab doesn't expose snapshot endpoints. `pause`/`resume` need a firecrab build with `POST /api/vms/{id}/pause|resume`.
+- **No VM lifetime** — microVMs run until destroyed; `timeout` on create is not sent (firecrab has no VM TTL).
 - **`destroy` is slow (~30s)** — `stop` is a graceful ACPI shutdown with no force flag; `DELETE` on a running VM returns `409`.
 - **firecrab's API is unauthenticated loopback by design** — you own the transport (SSM/SSH tunnel).
 

@@ -1,4 +1,5 @@
 import type { Command } from '../types.js';
+import { shellEscape } from '../utils.js';
 
 /**
  * Create directory
@@ -42,8 +43,11 @@ export const rm = Object.assign(
      * @example rm.auto('/app/tmp')
      */
     auto: (path: string): Command => {
-      // Shell one-liner: if it's a directory, use -rf, otherwise just rm -f
-      return ['sh', '-c', `if [ -d "${path}" ]; then rm -rf "${path}"; else rm -f "${path}"; fi`];
+      // Shell one-liner: if it's a directory, use -rf, otherwise just rm -f.
+      // The path is single-quoted (no $, backtick or \ expansion) and `--` stops
+      // a leading-dash path from being parsed as an option.
+      const p = shellEscape(path);
+      return ['sh', '-c', `if [ -d ${p} ]; then rm -rf -- ${p}; else rm -f -- ${p}; fi`];
     }
   }
 );

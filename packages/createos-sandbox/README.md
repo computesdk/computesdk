@@ -37,7 +37,7 @@ await sandbox.destroy();
 | `baseUrl` | `CREATEOS_SANDBOX_BASE_URL` | Control-plane URL. Optional; defaults to the production control plane. |
 | `shape` | — | Default VM shape (e.g. `s-1vcpu-1gb`). |
 | `rootfs` | — | Default rootfs catalog name / template. |
-| `timeout` | — | Reported `getInfo().timeout` (ms). Informational. |
+| `timeout` | — | Default sandbox lifetime (ms) when create passes no `timeout`. Up to 24 h becomes `timeout_minutes`; longer, or unset, means no lifetime (runs until destroyed). |
 
 ## Capability mapping
 

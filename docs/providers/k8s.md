@@ -170,6 +170,10 @@ Kubeconfig loading precedence:
 3. `kubeConfigPath`
 4. default kubeconfig resolution
 
+## Lifetime
+
+No limit: the pod has no `activeDeadlineSeconds` and runs until it is destroyed. `timeout` only bounds the wait for the pod to start.
+
 ## Limitations
 
 * Filesystem methods are not implemented in this MVP — use `runCommand` with `cat`, `tee`, etc. to read and write files.

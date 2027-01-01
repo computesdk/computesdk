@@ -52,9 +52,19 @@ superserve({
   apiKey: string,      // optional, falls back to SUPERSERVE_API_KEY
   baseUrl: string,     // optional, falls back to SUPERSERVE_BASE_URL,
                        //   then the @superserve/sdk default
-  timeout: number,     // optional default auto-pause timeout (ms)
+  timeout: number,     // ignored — see "Timeouts and pausing" below
 })
 ```
+
+### Timeouts and pausing
+
+In ComputeSDK a timeout **ends** a sandbox; pausing keeps it. Superserve has
+no delete-at-time timer — its `timeoutSeconds` and `idleTimeoutSeconds`
+pause the sandbox, and `autoDeleteSeconds` arms on every pause, including
+ones you asked for — so this adapter does not map `timeout` to any of them.
+Enforce a lifetime by calling `destroy()` (ComputeSDK's platform does this
+at the sandbox's timeout). To use Superserve's own pause timers, pass
+`timeoutSeconds` or `idleTimeoutSeconds` as create options.
 
 ## Features
 
@@ -105,7 +115,7 @@ Boots a new microVM. Common options:
 ```typescript
 await compute.instances.create({
   templateId: 'superserve/python-3.11',    // optional, defaults to superserve/base
-  timeout: 60_000,                          // auto-pause timeout in ms
+  idleTimeoutSeconds: 600,                  // optional: Superserve's own idle auto-pause
   envs: { API_KEY: 'value' },
   name: 'my-sandbox',
   metadata: { source: 'ci' },
@@ -193,10 +203,10 @@ const sandbox = await provider.sandbox.getById(items[0].instanceId);
 `list()` is read-only — it returns `InstanceInfo` stubs without opening a
 session. To actually operate on a listed entry, call `getById(id)`.
 
-Note that `getById()` issues `POST /activate` on the sandbox, which
-**auto-resumes paused sandboxes** and rotates their access token. If you
-only need read-only metadata, prefer iterating the result of `list()`
-directly.
+`getById()` never resumes a sandbox. A paused one is returned paused (its
+instance `status` is `paused`) and wakes on `instance.resume()` or on the
+first command, file or desktop call made through it. A live one is
+connected as usual; a deleted one returns `null`.
 
 ### Templates
 

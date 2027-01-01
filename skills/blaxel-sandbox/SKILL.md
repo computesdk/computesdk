@@ -36,9 +36,10 @@ const compute = blaxel({
 });
 
 const sandbox = await compute.instances.create({
-  timeout: 3600000,   // 1 hour timeout (minimum: 5 minutes — Blaxel rejects
-                      // a ttl under 5m; anything shorter is raised to 5m
-                      // with a warning)
+  timeout: 3600000,   // 1 hour ttl, counted from creation (a timeout under
+                      // 5 minutes is sent as an `expires` date; no timeout
+                      // means the sandbox never expires). Renew it with
+                      // sandbox.extendLifetime(ms).
   envs: {
     DEBUG: 'true'
   }

@@ -12,6 +12,11 @@ import type {
   Snapshot as NativeSnapshot,
 } from '@run-cloud/sdk';
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
+import { runCloudCommandLimit, RUN_CLOUD_MAX_TIMEOUT_SECONDS, runCloudLifetime, runCloudPauseCapabilities, runCloudSnapshotCapabilities, runCloudOciImages } from './metadata';
+import type { RunCloudConfig } from './metadata';
+
+export { runCloudMetadata } from './metadata';
+export type { RunCloudConfig } from './metadata';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -24,6 +29,7 @@ import type {
 
 const DEFAULT_IMAGE = 'runcloud/agent-base';
 const DEFAULT_COMMAND_TIMEOUT_MS = 300_000;
+
 const DEFAULT_TUNNEL_TTL_SECONDS = 3_600;
 /**
  * create() can return a sandbox still in `building_image`; every other
@@ -45,36 +51,6 @@ const TUNNEL_REFRESH_MARGIN_MS = 30_000;
  */
 const MAX_INLINE_COMMAND_BYTES = 96 * 1024;
 
-export interface RunCloudConfig {
-  /** API key. Falls back to RUN_CLOUD_API_KEY, then RUN_CLOUD_API_TOKEN. */
-  apiKey?: string;
-  /** API origin. Falls back to RUN_CLOUD_API_URL, then https://api.run.cloud. */
-  apiUrl?: string;
-  /** Custom fetch implementation, useful in proxies and tests. */
-  fetch?: typeof fetch;
-  /** Default OCI image registered with Run Cloud. */
-  image?: string;
-  /** Default vCPU allocation. Fractional values are supported. */
-  cpu?: number;
-  /** Default memory allocation in MiB. */
-  memory?: number;
-  /** Default writable disk quota in GiB. */
-  disk?: number;
-  /** Default automatic idle-pause delay in seconds. Set 0 to disable. */
-  idlePauseSeconds?: number;
-  /** Default sandbox lifetime in milliseconds. Set 0 to disable. */
-  timeout?: number;
-  /** Destroy at the lifetime deadline instead of keeping a resumable sandbox. */
-  onTimeout?: 'destroy';
-  /** Default region. */
-  region?: string;
-  /** Default organization ID. */
-  orgId?: string;
-  /** Default command timeout in milliseconds. */
-  commandTimeout?: number;
-  /** Lifetime of public port URLs in seconds. Defaults to one hour. */
-  tunnelTtlSeconds?: number;
-}
 
 /**
  * Native Run Cloud handle returned by `sandbox.getInstance()`.
@@ -364,11 +340,12 @@ function resolveTimeoutSeconds(
   options?: CreateInstanceOptions,
 ): number | undefined {
   const providerOptions = options as Record<string, unknown> | undefined;
-  return providerOptions?.timeoutSeconds === undefined
-    ? millisecondsToSeconds('timeout', options?.timeout ?? config.timeout)
-    : optionalNumber('timeoutSeconds', providerOptions.timeoutSeconds, {
-        allowZero: true,
-      });
+  if (providerOptions?.timeoutSeconds !== undefined) {
+    return optionalNumber('timeoutSeconds', providerOptions.timeoutSeconds, { allowZero: true });
+  }
+  const seconds = millisecondsToSeconds('timeout', options?.timeout ?? config.timeout);
+  // Past the 24h ceiling, no timer at all (0): the sandbox runs until destroyed.
+  return seconds !== undefined && seconds > RUN_CLOUD_MAX_TIMEOUT_SECONDS ? 0 : seconds;
 }
 
 function createOptions(
@@ -656,7 +633,8 @@ const _provider = defineProvider<
           createdAt: sandbox.createdAt
             ? new Date(sandbox.createdAt)
             : new Date(),
-          timeout: handle.commandTimeout,
+          // The lifetime window in ms; 0 when the sandbox has no timer.
+          timeout: (sandbox.timeoutSeconds ?? 0) * 1_000,
           metadata: {
             state: sandbox.state,
             image: sandbox.image,
@@ -688,7 +666,16 @@ const _provider = defineProvider<
       },
 
       // Pause halts the microVM with memory intact: /tmp and processes survive.
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: runCloudPauseCapabilities,
+
+      lifetime: runCloudLifetime,
+
+      commandLimit: runCloudCommandLimit,
+      ociImages: runCloudOciImages,
+      // No extendLifetime: `sandboxes.setTimeout` restarts the window from now, and a sandbox reports neither
+      // when its timer fires nor when its window started (@run-cloud/sdk 0.66.0 dist/index.d.ts `Sandbox`:
+      // `timeoutSeconds`, `createdAt`, `stateChangedAt` only; a setTimeout or resume restarts it unseen), so
+      // the current deadline can't be moved `ms` later.
 
       filesystem: {
         readFile: async (handle, path): Promise<string> => {
@@ -772,9 +759,7 @@ const _provider = defineProvider<
     },
 
     snapshot: {
-      // Filesystem snapshots of the ext4 rootfs: the tmpfs /tmp and processes
-      // are not kept, and the source keeps running.
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false },
+      capabilities: runCloudSnapshotCapabilities,
 
       create: async (
         config,

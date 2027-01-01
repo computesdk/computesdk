@@ -110,6 +110,7 @@ ec2({ launchTemplate: 'my-template', credentials: awsCredentialsProvider({ roleA
 - `getById` returns `null` for unknown, terminated/shutting-down, or untagged instances. `list` returns managed
   `pending`/`running` instances. `destroy` is idempotent and refuses to terminate untagged instances.
 - `getInstance()` / `getInfo().metadata` expose instance type, AZ, subnet, lifecycle (`spot`/`on-demand`), and launch time.
+- **Lifetime**: no limit. An instance runs until `destroy()` terminates it (AWS can still reclaim a Spot instance).
 - Not supported: `getUrl` (no inbound traffic) and the filesystem API.
 
 ## Testing
@@ -205,7 +206,7 @@ agentcore({
 | `codeInterpreterIdentifier` | `string` | Code interpreter to use. Defaults to the managed `aws.codeinterpreter.v1`. |
 | `profile` | `string` | Named AWS profile to use for credentials. |
 | `credentials` | `AwsCredentialIdentity \| AwsCredentialIdentityProvider` | Explicit credentials. Omit to use the default chain. |
-| `sessionTimeoutSeconds` | `number` | Session idle timeout in seconds (max 28800 / 8h). Default 900. Overridden by the per-`create` `timeout` (ms). |
+| `sessionTimeoutSeconds` | `number` | Session lifetime in seconds (max 28800 / 8h). Default 900. Overridden by the per-`create` `timeout` (ms). |
 
 ### API Reference
 
@@ -272,7 +273,7 @@ try {
 }
 ```
 
-- `runCommand` returns `exitCode: 127` with the error on `stderr` if the invocation itself fails (e.g. the session expired) — it does not throw.
+- `runCommand` throws if the invocation itself fails (e.g. the session expired); the AWS SDK error is on the thrown error's `cause`. A command that runs and exits nonzero is returned in `exitCode`, not thrown.
 - Filesystem operations throw on failure (e.g. reading a missing file).
 
 ### Examples
@@ -323,7 +324,7 @@ The managed `aws.codeinterpreter.v1` interpreter ships with Python and a standar
 
 - **No preview URLs / ports.** AgentCore Code Interpreter has no inbound network endpoint, so `getUrl()` throws. Use it for code execution, not for hosting dev servers.
 - **No interactive PTY.** Commands are request/response; there is no bidirectional terminal.
-- **Sessions expire.** A session auto-terminates after its idle timeout; create a new sandbox afterward.
+- **Sessions expire.** A session ends `sessionTimeoutSeconds` after it starts, busy or not: 15 minutes by default, 8 hours at most. AgentCore cannot lengthen a running session, so `extendLifetime` is not available; create a new sandbox afterward.
 - **Filesystem persists, shell environment does not.** Files survive across `runCommand` calls, but each command runs in a fresh shell — `cd`, `export`, and shell variables do not carry over. Chain them in a single command (e.g. `cd /app && npm test`) or use the `cwd`/`env` options.
 - **Background commands don't outlive the call.** `runCommand(..., { background: true })` returns immediately, but AgentCore terminates the process tree when the invocation ends, so the job is killed rather than left running. Use a single command that runs to completion instead.
 - **Large writes are chunked.** To stay under AgentCore's command-size limit, `writeFile` uploads base64 in ~60KB chunks — roughly one round-trip per 60KB, so a 5MB file takes ~40s. Reads are single round-trips and fast.

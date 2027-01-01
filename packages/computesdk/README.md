@@ -34,6 +34,7 @@ The router follows your organization's saved routing configuration. Sandboxes ke
 
 - `compute.instances.create(options)` creates a sandbox.
 - `compute.instances.plan(options)` dry-runs a create with the same options: placement, rate, hold, balance and the router walk. Nothing is created.
+- `compute.instances.createMany({ count, spares, readyTimeoutMs, deadlineMs, ...createOptions })` creates `count` instances together and returns once all are ready (a sandbox group, through the platform router). `group.release()` destroys them all.
 - `compute.instances.getById(id)` reconnects to an existing sandbox.
 - `compute.instances.list()` lists running sandboxes.
 - `compute.instances.destroy(id)` destroys a sandbox.

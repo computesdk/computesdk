@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/notte",
-  "version": "0.3.42",
+  "version": "0.3.46",
   "description": "Notte browser adapter for ComputeSDK. Create cloud browser sessions and connect over CDP.",
   "author": "Notte Labs",
   "license": "MIT",
@@ -32,7 +32,7 @@
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
     "dotenv": "^16.0.0",
-    "notte-sdk": "^0.0.3",
+    "notte-sdk": "^1.10.53",
     "playwright-core": "^1.40.0"
   },
   "keywords": [

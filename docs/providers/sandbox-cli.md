@@ -117,6 +117,8 @@ interface SandboxCliConfig {
 The server's policy has the last word: a request may tighten what is in force,
 never loosen it, and one it cannot honour is refused rather than weakened.
 
+`extendLifetime(ms)` moves a sandbox's deadline `ms` later and leaves one without a lifetime as it is. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
+
 ## Supported
 
 - Sandbox lifecycle: `create`, `getById`, `list`, `destroy`

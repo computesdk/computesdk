@@ -9,7 +9,8 @@
  * sandboxes.
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError, ShellFileSystem } from '@computesdk/provider';
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs, InstanceSizeError, lifetimeSeconds, ShellFileSystem } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -30,15 +31,23 @@ import type { Snapshot } from 'computesdk';
 import { call, DEFAULT_API_URL, errorCodeOf, expectStatus, newIdempotencyKey, parseJson, request, retryAfterMs, StyneApiError } from './client';
 import type { ClientConfig, Reply } from './client';
 import { forgetRoute, learnRoute, sandboxRequest } from './region';
+import {
+  DEFAULT_LIFETIME_MS,
+  SIZE_FIELDS,
+  STYNE_SIZES,
+  STYNE_SIZE_SHAPES,
+  sizeFieldsIn,
+  styneCommandLimit,
+  styneLifetimeFor,
+  styneRegions,
+  styneSizes,
+  stynePauseCapabilities,
+  styneSnapshotCapabilities,
+} from './metadata';
+import type { StyneConfig, StyneSize } from './metadata';
 
-export interface StyneConfig {
-  /** Styne API key - falls back to the STYNE_API_KEY environment variable */
-  apiKey?: string;
-  /** API base URL - falls back to STYNE_API_URL, then https://api.styne.ai */
-  apiUrl?: string;
-  /** Default sandbox lifetime in milliseconds when `create` gets no `timeout` (the API default is 300000) */
-  timeout?: number;
-}
+export { STYNE_SIZES, STYNE_SIZE_SHAPES, styneMetadata } from './metadata';
+export type { StyneConfig, StyneSize } from './metadata';
 
 export interface StyneInstance {
   id: string;
@@ -69,8 +78,7 @@ export interface StyneTemplateOptions extends CreateTemplateOptions {
 /** Exit code reported for a command stopped at its `timeout`, as the coreutils `timeout` command does. */
 export const TIMEOUT_EXIT_CODE = 124;
 
-const DEFAULT_LIFETIME_MS = 300_000;
-const MAX_LIFETIME_MS = 86_400_000;
+
 const VOLUME_RELEASE_WAIT_MS = 30_000;
 /** How long a create keeps repeating while the API asks for it again (capacity, an image being prepared). */
 const CREATE_RETRY_WAIT_MS = 60_000;
@@ -130,36 +138,7 @@ function mountOf(mount: VolumeMount) {
   return { name: volume, path: mount.mountPath, readOnly: mount.readOnly === true };
 }
 
-/** The sandbox sizes `POST /sandboxes` takes as `size`, smallest first. */
-export const STYNE_SIZES = ['small', 'default', 'large', 'xlarge'] as const;
-export type StyneSize = (typeof STYNE_SIZES)[number];
 
-/**
- * The shape of each size (https://docs.styne.ai/limits#sandbox-sizes), and the standard size it is. Sizes start at
- * 2 vCPU and end at 16 vCPU, so `xs`, `sm` and `3xl` have no Styne size.
- */
-export const STYNE_SIZE_SHAPES: Readonly<Partial<Record<InstanceSizeClass, { size: StyneSize; vcpus: number; memoryMiB: number; diskMiB: number }>>> = Object.freeze({
-  md: Object.freeze({ size: 'small', vcpus: 2, memoryMiB: 4096, diskMiB: 52224 }),
-  lg: Object.freeze({ size: 'default', vcpus: 4, memoryMiB: 8192, diskMiB: 52224 }),
-  xl: Object.freeze({ size: 'large', vcpus: 8, memoryMiB: 16384, diskMiB: 113664 }),
-  '2xl': Object.freeze({ size: 'xlarge', vcpus: 16, memoryMiB: 32768, diskMiB: 257024 }),
-});
-
-type SizeUnit = 'vcpus' | 'memoryMiB' | 'diskMiB';
-
-/**
- * The universal CPU, memory and disk fields of `CreateInstanceOptions` that Styne reads, and what each counts. Other
- * providers' fields are left to them, as the options contract asks.
- */
-const SIZE_FIELDS: Readonly<Record<string, SizeUnit>> = Object.freeze({
-  vcpus: 'vcpus',
-  cpus: 'vcpus',
-  memoryMiB: 'memoryMiB',
-  memMiB: 'memoryMiB',
-  memoryMb: 'memoryMiB',
-  diskMiB: 'diskMiB',
-  diskMb: 'diskMiB',
-});
 
 /** A memory or disk value below this many MiB is a value in GiB put in a MiB field. */
 const MIN_MIB_VALUE = 256;
@@ -202,10 +181,7 @@ export function sizeRequestOf(options: CreateInstanceOptions = {}): StyneSizeReq
   return request.fields.length > 0 ? request : undefined;
 }
 
-/** The create options that size a sandbox other than `sizeClass` and `size`, by name. */
-function sizeFieldsIn(options: CreateInstanceOptions = {}): string[] {
-  return Object.keys(SIZE_FIELDS).filter((key) => (options as Record<string, unknown>)[key] !== undefined);
-}
+
 
 const gib = (mib: number) => `${Math.round((mib / 1024) * 10) / 10} GiB`;
 
@@ -219,7 +195,8 @@ function describeRequest(request: StyneSizeRequest): string {
 
 /**
  * The standard size whose Styne size gives exactly the vCPUs a raw request asks for and at least its memory and disk;
- * with no vCPU count, the smallest Styne size that has the memory and disk. Throws `InstanceSizeError` when no Styne
+ * with no vCPU count, the smallest Styne size of 2 vCPU or more that has the memory and disk (only an explicit 1 vCPU
+ * asks for `xsmall`). Throws `InstanceSizeError` when no Styne
  * size gives that, rather than booting a different shape.
  */
 export function sizeClassOf(request: StyneSizeRequest): InstanceSizeClass {
@@ -229,7 +206,7 @@ export function sizeClassOf(request: StyneSizeRequest): InstanceSizeClass {
   if (request.vcpus !== undefined) {
     const same = shapes.find(([, shape]) => shape.vcpus === request.vcpus);
     if (!same) {
-      throw new InstanceSizeError('unsupported', `Styne sizes have 2, 4, 8 or 16 vCPU (small, default, large, xlarge); none has the ${describeRequest(request)} asked for.`);
+      throw new InstanceSizeError('unsupported', `Styne sizes have 1, 2, 4, 8 or 16 vCPU (xsmall, small, default, large, xlarge); none has the ${describeRequest(request)} asked for.`);
     }
     if (!holds(same)) {
       const shape = same[1];
@@ -237,7 +214,7 @@ export function sizeClassOf(request: StyneSizeRequest): InstanceSizeClass {
     }
     return same[0];
   }
-  const smallest = shapes.find(holds);
+  const smallest = shapes.find((entry) => entry[1].vcpus > 1 && holds(entry));
   if (!smallest) {
     throw new InstanceSizeError('unsupported', `The largest Styne size is xlarge, 16 vCPU / 32 GiB memory / 251 GiB disk, less than the ${describeRequest(request)} asked for.`);
   }
@@ -269,7 +246,7 @@ export function createBody(config: StyneConfig, options: CreateInstanceOptions =
 
   const timeout = options.timeout ?? config.timeout;
   if (typeof timeout === 'number' && timeout > 0) {
-    body.timeout = Math.ceil(Math.min(timeout, MAX_LIFETIME_MS) / 1000);
+    body.timeout = lifetimeSeconds(timeout);
   }
   if (options.envs) body.envVars = options.envs;
 
@@ -364,6 +341,14 @@ async function readSandbox(sandbox: SandboxRef): Promise<SandboxRecord | null> {
   const record = JSON.parse(reply.body.toString('utf8')) as SandboxRecord;
   learnRoute(sandbox.client, sandbox.id, record.domain);
   return record;
+}
+
+/** The sandbox's deadline, `endAt`, read fresh, as epoch ms. Every Styne sandbox has a timeout, so none is an error. */
+async function endAtOf(sandbox: SandboxRef): Promise<number> {
+  const record = await readSandbox(sandbox);
+  const endAt = record?.endAt ? Date.parse(record.endAt) : NaN;
+  if (!Number.isFinite(endAt)) throw new Error(`Styne did not report when sandbox ${sandbox.id} ends (endAt).`);
+  return endAt;
 }
 
 function infoStatus(state: string | undefined): InstanceInfo['status'] {
@@ -740,38 +725,10 @@ async function destroySandbox(client: ClientConfig, id: string): Promise<void> {
   forgetRoute(client, id);
 }
 
-const defineStyne = defineProvider<StyneInstance, StyneConfig, StyneTemplate, Snapshot>({
+const defineStyne = (config: StyneConfig) => defineProvider<StyneInstance, StyneConfig, StyneTemplate, Snapshot>({
   name: 'styne',
-  // Styne's only serving region is `ash` (Ashburn, US East); `ams` is accepted but served in Ashburn.
-  regions: { support: () => ({ placement: 'fixed', regions: { 'us-east': ['ash'] } }) },
-  // A sandbox is a clone of its template, so it has the template's size: `size` picks one of the four standard
-  // templates, and a snapshot, an image or another template keeps the size it was made with.
-  sizes: (_config, profile, options) => {
-    if (options?.size !== undefined) throw new InstanceSizeError('conflict', 'cannot combine sizeClass with the native Styne size');
-    const raw = sizeFieldsIn(options);
-    if (raw.length > 0) throw new InstanceSizeError('conflict', `cannot combine sizeClass with ${raw.join(', ')}`);
-    const fixed = options?.snapshotId !== undefined ? 'snapshotId' : options?.image !== undefined ? 'image' : options?.templateId !== undefined ? 'templateId' : undefined;
-    if (fixed) {
-      return {
-        status: 'unsupported',
-        reason: `A Styne sandbox started from a ${fixed} keeps the size it was made with; drop ${fixed} to create a standard size.`,
-      };
-    }
-    const shape = STYNE_SIZE_SHAPES[profile.sizeClass];
-    if (!shape) {
-      return {
-        status: 'unsupported',
-        reason: profile.vcpus > 16
-          ? 'The largest Styne size is xlarge, 16 vCPU / 32 GiB.'
-          : 'The smallest Styne size is small, 2 vCPU / 4 GiB; Styne has no 1-vCPU size.',
-      };
-    }
-    return {
-      status: 'supported',
-      nativeOptions: { size: shape.size },
-      resolved: { vcpus: shape.vcpus, memoryMiB: shape.memoryMiB, diskMiB: shape.diskMiB },
-    };
-  },
+  regions: styneRegions,
+  sizes: styneSizes,
   methods: {
     instances: {
       create: async (config, options) => {
@@ -827,14 +784,19 @@ const defineStyne = defineProvider<StyneInstance, StyneConfig, StyneTemplate, Sn
         expectStatus(reply, 'resume sandbox', [200, 201]);
       },
 
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: stynePauseCapabilities,
 
-      lifetime: { defaultMs: DEFAULT_LIFETIME_MS, maxMs: MAX_LIFETIME_MS },
+      lifetime: styneLifetimeFor(config),
+      commandLimit: styneCommandLimit,
 
-      // `/refreshes` keeps the sandbox alive for at least `duration` more seconds and never shortens its life.
+      // `/refreshes` `duration` is "Seconds the sandbox lives from now, if longer than what is left"
+      // (https://docs.styne.ai/api-reference/sandboxes/extend-the-lifetime-of-a-running-sandbox), so it gets the
+      // time left until `endAt`, read fresh, plus `ms`. Every Styne sandbox has a timeout (https://docs.styne.ai/limits).
+      getExpiresAt: async (instance) => new Date(await endAtOf(instance)),
       extendLifetime: async (instance, ms) => {
+        const endAt = await endAtOf(instance);
         const reply = await sandboxRequest(instance, 'POST', sandboxPath(instance.id, '/refreshes'), {
-          body: JSON.stringify({ duration: Math.ceil(Math.min(ms, MAX_LIFETIME_MS) / 1000) }),
+          body: JSON.stringify({ duration: lifetimeSeconds(extendFromNowMs(endAt, ms)) }),
         });
         expectStatus(reply, 'extend sandbox lifetime', [200, 204]);
       },
@@ -856,8 +818,7 @@ const defineStyne = defineProvider<StyneInstance, StyneConfig, StyneTemplate, Sn
     },
 
     snapshot: {
-      // Snapshots keep memory, processes and the root filesystem; the source keeps running.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false, fork: true },
+      capabilities: styneSnapshotCapabilities,
       create: (config, instanceId, options?: CreateSnapshotOptions) =>
         createSnapshot(resolveConfig(config), instanceId, options?.name),
       list: (config, options) => listSnapshots(resolveConfig(config), options),
@@ -877,4 +838,4 @@ const defineStyne = defineProvider<StyneInstance, StyneConfig, StyneTemplate, Sn
  * Creates a Styne provider. A create sized with the universal `vcpus`, `memoryMiB` or `diskMiB` fields gets the
  * Styne size that has them, or an `InstanceSizeError` before any sandbox starts.
  */
-export const styne = defineStyne;
+export const styne = (config: StyneConfig & ProcessRuntimeOptions = {}) => defineStyne(config)(config);

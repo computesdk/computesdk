@@ -1,46 +1,28 @@
 import { CommandExitError, FileType, NotFoundError, Novita, TimeoutError, Volume as NovitaVolume } from 'novita-sandbox';
 import type { BuildOptions, SandboxOpts, SnapshotInfo, TemplateClass, TemplateInfo } from 'novita-sandbox';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, extendFromNowMs, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
 import type {
   CommandResult, CreateTemplateOptions, Provider, ProviderTemplateManager,
   RunCommandOptions, InstanceInfo, InstanceSizeClass, InstanceSizeManager, RegionManager,
 } from '@computesdk/provider';
+import {
+  NOVITA_SIZE_TEMPLATES,
+  novitaLifetime,
+  novitaLifetimeFor,
+  novitaCommandLimit,
+  novitaMetadata,
+  novitaRegions,
+  novitaSizes,
+  sizeTemplateOf,
+  novitaPauseCapabilities,
+  novitaSnapshotCapabilities,
+} from './metadata';
+import type { NovitaConfig } from './metadata';
+
+export { NOVITA_SIZE_TEMPLATES, novitaMetadata };
+export type { NovitaConfig };
 
 export type NovitaSandbox = Awaited<ReturnType<Novita['sandbox']['create']>>;
-
-export interface NovitaConfig {
-  /** Falls back to NOVITA_API_KEY. */
-  apiKey?: string;
-  /** Sandbox API domain, such as us-phx-1.sandbox.novita.ai. */
-  domain?: string;
-  /** Default sandbox lifetime in milliseconds (default: 300000). */
-  timeout?: number;
-  /** Template to boot per standard `sizeClass`; defaults to {@link NOVITA_SIZE_TEMPLATES}. Only those sizes are honored. */
-  sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
-}
-
-/**
- * Novita fixes CPU and memory when a template is built, so each standard size
- * boots its own account template (node:22, same names as E2B). Limits: whole
- * vCPUs up to 8, memory up to 8 GiB in 512 MiB steps at 0.5-4 GiB per vCPU,
- * 20 GB disk (https://novita.ai/docs/guides/sandbox-quota-limit). `xl` and up
- * need more than 8 GiB and are not offered.
- */
-export const NOVITA_SIZE_TEMPLATES: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
-  xs: 'csdk-node22-1cpu-1gb',
-  sm: 'csdk-node22-1cpu-2gb',
-  md: 'csdk-node22-2cpu-4gb',
-  lg: 'csdk-node22-4cpu-8gb',
-});
-
-/** Fixed runtime disk per sandbox (quota `diskMb: 20480`). */
-const NOVITA_DISK_MIB = 20480;
-
-function sizeTemplateOf(config: NovitaConfig, sizeClass: InstanceSizeClass): string | undefined {
-  if (!Object.prototype.hasOwnProperty.call(NOVITA_SIZE_TEMPLATES, sizeClass)) return undefined;
-  const name = config.sizeTemplates?.[sizeClass] ?? NOVITA_SIZE_TEMPLATES[sizeClass];
-  return typeof name === 'string' && name.trim() ? name : undefined;
-}
 
 /** A create that failed because a standard-size template was never built on this account. */
 function missingSizeTemplate(config: NovitaConfig, templateId: unknown, error: unknown): string | undefined {
@@ -150,41 +132,23 @@ function snapshotInfo(snapshot: SnapshotInfo): NovitaSnapshot {
   return { ...snapshot, id: snapshot.snapshotId, provider: 'novita' };
 }
 
-const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaTemplate, NovitaSnapshot>({
+/**
+ * The sandbox's deadline, `endAt` ("Time when the sandbox will expire", novita-sandbox `SandboxInfo`), read fresh, as epoch ms.
+ * Every sandbox has one, so a missing or unreadable one is an error.
+ */
+async function endAtOf(sandbox: NovitaSandbox): Promise<number> {
+  const endAt = (await sandbox.getInfo()).endAt?.getTime();
+  if (endAt === undefined || !Number.isFinite(endAt)) {
+    throw new Error(`Novita did not report when sandbox ${sandbox.sandboxId} expires (endAt).`);
+  }
+  return endAt;
+}
+
+
+const createNovitaProvider = (config: NovitaConfig) => defineProvider<NovitaSandbox, NovitaConfig, NovitaTemplate, NovitaSnapshot>({
   name: 'novita',
-  regions: {
-    support: config => {
-      const domain = config.domain ?? process.env.NOVITA_DOMAIN ?? 'us-phx-1.sandbox.novita.ai';
-      if (domain === 'us-phx-1.sandbox.novita.ai') {
-        return { placement: 'per-account', regions: { 'us-west': ['us-phx-1'] } };
-      }
-      if (domain === 'sandbox.novita.ai') {
-        return { placement: 'per-account', regions: { 'us-east': ['us-va-1'] } };
-      }
-      return { placement: 'per-account', regions: {} };
-    },
-    catalog: () => ({ placement: 'per-account', regions: { 'us-west': ['us-phx-1'], 'us-east': ['us-va-1'] } }),
-  },
-  sizes: (config, profile, options) => {
-    const conflict = (['cpuCount', 'memoryMB', 'build'] as const).find(key => (options as Record<string, unknown> | undefined)?.[key] !== undefined);
-    if (conflict) throw new InstanceSizeError('conflict', `cannot combine sizeClass with native Novita ${conflict}`);
-    if (options?.templateId !== undefined || options?.snapshotId !== undefined || options?.sandboxId !== undefined) {
-      return { status: 'unsupported', reason: 'A Novita template or snapshot fixes CPU and memory; drop templateId/snapshotId/sandboxId to boot the standard size template.' };
-    }
-    if (!Object.prototype.hasOwnProperty.call(NOVITA_SIZE_TEMPLATES, profile.sizeClass)) {
-      return {
-        status: 'unsupported',
-        reason: `Novita sandboxes top out at 8 vCPU and 8 GiB memory on every listed tier; ${profile.sizeClass} needs ${profile.vcpus} vCPU / ${profile.memoryMiB / 1024} GiB.`,
-      };
-    }
-    const templateId = sizeTemplateOf(config, profile.sizeClass);
-    if (!templateId) return { status: 'unconfigured', reason: `sizeTemplates.${profile.sizeClass} is empty; set it to a Novita template built with ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB.` };
-    return {
-      status: 'supported',
-      nativeOptions: { templateId },
-      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: NOVITA_DISK_MIB },
-    };
-  },
+  regions: novitaRegions,
+  sizes: novitaSizes,
   methods: {
     instances: {
       create: async (config, options) => {
@@ -193,7 +157,7 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
         }
         const sdk = client(config);
         const createOptions: SandboxOpts = {
-          timeoutMs: options?.timeout ?? config.timeout ?? 300_000,
+          timeoutMs: options?.timeout ?? config.timeout ?? novitaLifetime.defaultMs,
           envs: options?.envs,
           metadata: options?.metadata,
           secure: options?.secure,
@@ -259,8 +223,8 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
           id: info.sandboxId,
           provider: 'novita',
           status: info.state === 'running' ? 'running' : 'stopped',
-          createdAt: info.startedAt,
-          timeout: Math.max(0, info.endAt.getTime() - info.startedAt.getTime()),
+          createdAt: info.startedAt ?? new Date(),
+          timeout: info.startedAt && info.endAt ? Math.max(0, info.endAt.getTime() - info.startedAt.getTime()) : 0,
           metadata: { ...info.metadata, templateId: info.templateId, state: info.state },
         };
       },
@@ -283,7 +247,16 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
       pause: async (sandbox) => { await sandbox.pause(); },
       // Connecting resumes a paused sandbox and refreshes its traffic token.
       resume: (sandbox) => sandbox.connect({ timeoutMs: sandboxTimeouts.get(sandbox) }),
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: novitaPauseCapabilities,
+
+      lifetime: novitaLifetimeFor(config),
+      commandLimit: novitaCommandLimit,
+      // setTimeout makes the sandbox expire `n` ms from now, so `n` is the time left on the current `endAt`
+      // (endAtOf) plus `ms`. Every sandbox has an `endAt`, so getExpiresAt is never null.
+      getExpiresAt: async (sandbox) => new Date(await endAtOf(sandbox)),
+      extendLifetime: async (sandbox, ms) => {
+        await sandbox.setTimeout(extendFromNowMs(await endAtOf(sandbox), ms));
+      },
 
       attachVolume: async (sandbox, volume, mountPath) => {
         const ref = resolveVolumeRef(volume);
@@ -353,7 +326,7 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
         return (await collectPages(paginator, options?.limit)).map(snapshotInfo);
       },
       delete: async (config, snapshotId) => { await client(config).sandbox.deleteSnapshot(snapshotId); },
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: novitaSnapshotCapabilities,
     },
 
     volume: {
@@ -387,7 +360,7 @@ const createNovitaProvider = defineProvider<NovitaSandbox, NovitaConfig, NovitaT
 
 /** Preserve the Novita-specific template creation options on the public provider. */
 export function novita(config: NovitaConfig): NovitaProvider {
-  const provider = createNovitaProvider(config);
+  const provider = createNovitaProvider(config)(config);
   // This factory always registers the template manager above.
   return { ...provider, regions: provider.regions, template: provider.template! };
 }

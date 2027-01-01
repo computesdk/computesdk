@@ -12,6 +12,7 @@ import type {
   CommandResult,
   InstanceInfo,
   CreateInstanceOptions,
+  DeclaredCommandLimit,
   FileEntry,
   RunCommandOptions,
 } from 'computesdk';
@@ -34,6 +35,19 @@ interface JustBashSandbox {
 }
 
 const activeSandboxes = new Map<string, JustBashSandbox>();
+
+/**
+ * A just-bash sandbox is an in-process interpreter (an object in this Node
+ * process), so nothing ends it but `destroy` or the process exiting. A create's
+ * `timeout` has no field to map to and is ignored.
+ */
+const JUST_BASH_LIFETIME = { unbounded: true } as const;
+
+/**
+ * A command runs in-process through just-bash's `Bash.exec` (just-bash 2.11.5), which takes no
+ * time limit, and the adapter passes it no `timeout`. Local, so unbounded.
+ */
+const JUST_BASH_COMMAND_LIMIT: DeclaredCommandLimit = { unbounded: true };
 
 const _provider = defineProvider<JustBashSandbox, JustBashConfig>({
   name: 'just-bash',
@@ -132,6 +146,9 @@ const _provider = defineProvider<JustBashSandbox, JustBashConfig>({
       },
 
       getInstance: (sandbox: JustBashSandbox): JustBashSandbox => sandbox,
+
+      lifetime: JUST_BASH_LIFETIME,
+      commandLimit: JUST_BASH_COMMAND_LIMIT,
     },
   },
 });

@@ -72,14 +72,14 @@ describe('Northflank Port Forwarding Integration Tests', () => {
   );
 
   it.skipIf(skipTests)(
-    'getInfo() reflects the configured timeout',
+    'getInfo() reports no lifetime when a readiness budget is configured',
     async () => {
       const customTimeout = 300_000;
       const provider = makeProvider({ timeout: customTimeout });
       const sandbox = await provider.sandbox.create({ ports: [SINGLE_PORT] } as any);
       try {
         const info = await sandbox.getInfo();
-        expect(info.timeout).toBe(customTimeout);
+        expect(info.timeout).toBe(0);
         expect(info.provider).toBe('northflank');
       } finally {
         await sandbox.destroy();

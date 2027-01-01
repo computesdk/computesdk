@@ -23,9 +23,9 @@ compute.setConfig({
   provider: buildpulse({ apiKey: process.env.BUILDPULSE_API_KEY }),
 });
 
+// create() returns once the sandbox is ready.
 const sandbox = await compute.instances.create();
 
-// No need to wait for ready: the first command waits for the sandbox.
 const result = await sandbox.runCommand('node -v && python3 --version');
 console.log(result.stdout);
 

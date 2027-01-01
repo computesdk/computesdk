@@ -1,13 +1,17 @@
 /**
  * `compute byok` — the org's BYOK providers over `/api/v1/providers`: the
- * providers it brings its own key for, each key's state, and the org's custom
- * rate. Keys and custom rates serve every product that places sandboxes
+ * providers it brings its own key for, each key's state, the org's custom
+ * rate and each key's concurrency limit. Keys and custom rates serve every product that places sandboxes
  * (Actions jobs and sandbox creates alike), which is why they live here and
  * not under `compute actions` or `compute instances`.
  *
  * A custom rate is the org's own number for cost reporting (typically what it
  * pays the provider). Sandbox costs on that provider are reported at it
  * instead of the platform rate; it never changes what the org is billed.
+ *
+ * A concurrency limit is the most sandboxes the org runs on its own key at
+ * once. A full key is a routing signal, not an error: creates skip it and
+ * place on the next provider in the order.
  *
  * `compute providers` is a different thing: the provider credentials in the
  * local environment that the SDK would use.
@@ -50,6 +54,15 @@ export interface ByokProvider {
   rate: ProviderRate;
   customRate: ProviderRate | null;
   platformRate: ProviderRate;
+  /** Absent from platforms older than concurrency limits. */
+  concurrency?: ByokConcurrency;
+}
+
+export interface ByokConcurrency {
+  /** Most sandboxes at once on this key; null is no limit. */
+  maxConcurrent: number | null;
+  /** Sandboxes running (or being created) on this key now. */
+  running: number;
 }
 
 export interface ByokKeyResponse {
@@ -59,6 +72,7 @@ export interface ByokKeyResponse {
 }
 
 const RATE_UNITS: RatePer[] = ['second', 'minute', 'hour'];
+const MAX_CONCURRENCY_LIMIT = 1_000_000;
 const MAX_RATE_USD = 1_000;
 
 function providerPath(provider: string, rest = ''): string {
@@ -97,8 +111,18 @@ export function formatByokDetail(p: ByokProvider): string {
     `  platform rate  ${formatRateAllUnits(p.platformRate.rateUsd)}`,
     `  custom rate    ${p.customRate ? formatRateAllUnits(p.customRate.rateUsd) : pc.dim('none (costs report at the platform rate)')}`,
   ];
+  if (p.concurrency) lines.push(`  concurrency    ${concurrencyText(p.concurrency)}`);
   if (p.key.status === 'error' && p.key.statusDetail) lines.push(`  last error     ${pc.dim(safeTerm(p.key.statusDetail))}`);
   return lines.join('\n');
+}
+
+// `running` and `maxConcurrent` are typed as numbers, but nothing checks that
+// on the wire, so they go through safeTerm like every other API field.
+function concurrencyText(c: ByokConcurrency): string {
+  const running = safeTerm(String(c.running));
+  if (c.maxConcurrent === null) return `${running} running, ${pc.dim('no limit')}`;
+  const text = `${running} of ${safeTerm(String(c.maxConcurrent))} running`;
+  return c.running >= c.maxConcurrent ? `${pc.yellow(text)} ${pc.dim('(full: creates go to the next provider)')}` : text;
 }
 
 export function formatByokVerify(r: ByokKeyResponse): string {
@@ -119,6 +143,15 @@ export function parseRateArgs(usd: string, per: string | undefined): { usd: numb
   return { usd: amount, per: unit };
 }
 
+/** `<max>` as the concurrency route takes it; refuses what the server would. */
+export function parseConcurrencyLimit(max: string): number {
+  const value = Number(max);
+  if (!/^\d+$/.test(max.trim()) || !Number.isInteger(value) || value < 1 || value > MAX_CONCURRENCY_LIMIT) {
+    throw new Error(`<max> must be a whole number from 1 to ${MAX_CONCURRENCY_LIMIT}`);
+  }
+  return value;
+}
+
 /** The `PUT …/key` body from `--key` or `--field name=value`. */
 export function keyBody(opts: { key?: string; field?: string[] }): Record<string, unknown> {
   if (opts.field !== undefined) {
@@ -132,7 +165,7 @@ export function keyBody(opts: { key?: string; field?: string[] }): Record<string
 export function registerByokCommands(program: Command): void {
   const byok = program
     .command('byok')
-    .description("The org's BYOK providers: their keys and custom rates, shared by Actions and sandboxes")
+    .description("The org's BYOK providers: their keys, custom rates and concurrency limits, shared by Actions and sandboxes")
     .configureOutput({ outputError: usageErrorOutput });
 
   const common = (cmd: Command) =>
@@ -159,7 +192,7 @@ export function registerByokCommands(program: Command): void {
   common(
     byok
       .command('show')
-      .description("One provider's key state, platform rate and custom rate")
+      .description("One provider's key state, platform rate, custom rate and concurrency limit")
       .argument('<provider>', 'provider id (e.g. tensorlake, blaxel)'),
   ).action(async (provider: string, opts: CommonOpts) => {
     try {
@@ -261,6 +294,48 @@ export function registerByokCommands(program: Command): void {
       output(opts, data, (d) =>
         console.log(`${safeTerm(d.provider.provider)} costs now report at the platform rate, ${formatRateAllUnits(d.provider.platformRate.rateUsd)}`),
       );
+    } catch (e) {
+      fail(e, opts);
+    }
+  });
+
+  const concurrency = byok
+    .command('concurrency')
+    .description('Concurrency limits: the most sandboxes your key runs at once. A full key routes creates to the next provider');
+
+  const writeLimit = async (provider: string, maxConcurrent: number | null, opts: CommonOpts) => {
+    const data = await (await client(opts)).put<{ provider: ByokProvider }>(providerPath(provider, '/concurrency'), { maxConcurrent });
+    output(opts, data, (d) => {
+      const live = d.provider.concurrency ? ` (${safeTerm(String(d.provider.concurrency.running))} running now)` : '';
+      console.log(maxConcurrent === null
+        ? `${safeTerm(d.provider.provider)} key has no concurrency limit${live}`
+        : `${safeTerm(d.provider.provider)} key runs at most ${maxConcurrent} sandboxes at once${live}`);
+      if (maxConcurrent !== null) console.log(pc.dim('At the limit, new sandboxes go to the next provider in your routing instead of failing.'));
+    });
+  };
+
+  common(
+    concurrency
+      .command('set')
+      .description('Run at most <max> sandboxes at once on your key for a provider (owner/admin). Past it, creates place on the next provider')
+      .argument('<provider>', 'provider id')
+      .argument('<max>', 'most sandboxes at once, 1 to 1000000'),
+  ).action(async (provider: string, max: string, opts: CommonOpts) => {
+    try {
+      await writeLimit(provider, parseConcurrencyLimit(max), opts);
+    } catch (e) {
+      fail(e, opts);
+    }
+  });
+
+  common(
+    concurrency
+      .command('clear')
+      .description("Remove the concurrency limit on your key for a provider (owner/admin)")
+      .argument('<provider>', 'provider id'),
+  ).action(async (provider: string, opts: CommonOpts) => {
+    try {
+      await writeLimit(provider, null, opts);
     } catch (e) {
       fail(e, opts);
     }

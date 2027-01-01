@@ -18,6 +18,10 @@ import { Command, Option } from 'commander';
 import pc from 'picocolors';
 import { ActionsApiError, ActionsCliError, type ActionsClient } from './actions-client.js';
 
+import { formatDuration, parseDuration } from './lifetime.js';
+import { parsePauseMode, type PauseMode } from './pause.js';
+import { parseOs } from './os.js';
+import { canonicalPlatformSize, PLATFORM_SIZE_SPELLINGS } from './sizes.js';
 import { safeTerm } from './term.js';
 import type { CommonOpts } from './actions.js';
 
@@ -33,7 +37,6 @@ export interface SettingsDeps {
   usageErrorOutput: (str: string, write: (str: string) => void, argv?: string[]) => void;
 }
 
-export const PLATFORM_SIZES = ['small', 'medium', 'large', 'xlarge', '2xlarge', '3xlarge'] as const;
 
 type Rate = { usd: number; per: string };
 
@@ -98,10 +101,11 @@ export function parseMaxPrice(
 /** One `<size>=<usd>/<unit>` or `<size>=none` `--cap` flag value. */
 function parseSizeCap(entry: string): { size: string; cap: Rate | null } {
   const eq = entry.indexOf('=');
-  const size = eq === -1 ? entry : entry.slice(0, eq);
-  if (!(PLATFORM_SIZES as readonly string[]).includes(size)) {
+  const spelled = eq === -1 ? entry : entry.slice(0, eq);
+  const size = canonicalPlatformSize(spelled);
+  if (size === undefined) {
     throw new Error(
-      `Invalid --cap "${entry}" — size must be one of ${PLATFORM_SIZES.join(', ')}.`,
+      `Invalid --cap "${entry}" — size must be one of ${PLATFORM_SIZE_SPELLINGS}.`,
     );
   }
   const value = eq === -1 ? '' : entry.slice(eq + 1);
@@ -172,14 +176,20 @@ export type ProviderByokMode = (typeof PROVIDER_BYOK_MODES)[number];
 
 /** How a router orders providers. `computesdk` is `auto`'s old name, still accepted; `custom` switches to the saved custom order. */
 export const MANAGED_STRATEGIES = ['auto', 'cheapest', 'computesdk', 'custom'] as const;
-export type ManagedStrategy = (typeof MANAGED_STRATEGIES)[number] | 'custom';
+export type ManagedStrategy = (typeof MANAGED_STRATEGIES)[number] | 'custom' | 'free';
 
 const STRATEGY_LABEL: Record<ManagedStrategy, string> = {
   auto: 'Auto (recommended)',
   computesdk: 'Auto (recommended)',
   cheapest: 'Cheapest',
   custom: 'Custom',
+  free: 'Free (the promo pool)',
 };
+
+/** A strategy's label; a newer server's unknown strategy prints as sent. */
+function strategyLabel(strategy: string): string {
+  return STRATEGY_LABEL[strategy as ManagedStrategy] ?? safeTerm(strategy);
+}
 
 /** `GET/PATCH /api/v1/{lane}/routing`. */
 export interface LaneRouting {
@@ -209,6 +219,8 @@ export interface LaneRouting {
     order?: string[];
     inherits?: boolean;
   };
+  /** The routing rules; only the fields the CLI reads. Absent from older servers. */
+  rules?: { minLifetimeMs?: number | null; requirePause?: PauseMode | null; defaultOs?: 'linux' | 'macos' | null };
 }
 
 const PROVIDER_MODE_HELP: Record<ProviderByokMode, string> = {
@@ -221,15 +233,49 @@ const arrow = (list: string[]): string => list.join(' → ');
 
 /** The router: managed routing first (the default path), then BYOK. */
 export function printLaneRouting(r: LaneRouting, lane: 'actions' | 'sandboxes'): void {
-  if (r.byok.providers !== undefined) {
-    printProviderRouting(r, r.byok.providers);
-    return;
-  }
+  if (r.byok.providers !== undefined) printProviderRouting(r, r.byok.providers);
+  else printModeRouting(r, lane);
+  printMinLifetime(r);
+  printPauseRule(r);
+  if (lane === 'sandboxes') printOsRule(r);
+}
+
+/** The Sandboxes OS rule, when the server reports it: what a create that names no OS boots. */
+function printOsRule(r: LaneRouting): void {
+  const os = r.rules?.defaultOs;
+  if (os === undefined) return;
+  const what = os === 'macos'
+    ? `macos  ${pc.dim('(sandboxes that name no OS run on a Mac; --os linux on a create still boots Linux)')}`
+    : `linux  ${pc.dim('(sandboxes that name no OS run on Linux)')}`;
+  console.log(`${'OS'.padEnd(12)} ${what}`);
+}
+
+/** The minimum lifetime rule, when the server reports its rules. */
+function printMinLifetime(r: LaneRouting): void {
+  const min = r.rules?.minLifetimeMs;
+  if (min === undefined) return;
+  console.log(
+    `${'Min lifetime'.padEnd(12)} ${min === null ? `none  ${pc.dim('(any provider, whatever its lifetime limit)')}` : `${formatDuration(min)}  ${pc.dim('(only providers that keep a sandbox running at least this long)')}`}`,
+  );
+}
+
+/** The pause rule, when the server reports it. */
+function printPauseRule(r: LaneRouting): void {
+  const pause = r.rules?.requirePause;
+  if (pause === undefined) return;
+  const what = pause === null
+    ? `none  ${pc.dim('(any provider, whether or not it can pause)')}`
+    : `${safeTerm(pause)}  ${pc.dim(pause === 'memory' ? '(only providers whose pause keeps running processes and memory)' : '(only providers that can pause; the filesystem survives)')}`;
+  console.log(`${'Pause'.padEnd(12)} ${what}`);
+}
+
+/** Older servers: one BYOK mode and the BYOK order. */
+function printModeRouting(r: LaneRouting, lane: 'actions' | 'sandboxes'): void {
   const label = (text: string) => text.padEnd(12);
   const managed = r.managed.length > 0 ? arrow(r.managed) : pc.dim('no managed account is live');
   const strategy = r.strategy ?? (r.routing === 'default' ? 'auto' : 'custom');
   const size = r.size !== undefined && strategy === 'cheapest' ? pc.dim(`  (priced at ${r.size})`) : '';
-  console.log(`${label('Routing')}${STRATEGY_LABEL[strategy]}`);
+  console.log(`${label('Routing')}${strategyLabel(strategy)}`);
   console.log(`${label('Order')}${managed}${size}`);
   console.log(`${label('BYOK')}${r.byok.mode}  ${pc.dim(`(${BYOK_MODE_HELP[r.byok.mode]})`)}`);
   if (r.byok.mode !== 'off') {
@@ -251,7 +297,7 @@ function printProviderRouting(r: LaneRouting, providers: Record<string, Provider
   const strategy = r.strategy ?? 'auto';
   const order = r.order ?? r.managed;
   const size = r.size !== undefined && strategy === 'cheapest' ? pc.dim(`  (priced at ${r.size})`) : '';
-  console.log(`${label('Routing')}${STRATEGY_LABEL[strategy]}`);
+  console.log(`${label('Routing')}${strategyLabel(strategy)}`);
   console.log(`${label('Order')}${order.length > 0 ? safeTerm(arrow(order)) : pc.dim('no provider can run')}${size}`);
   const custom = r.custom;
   if (custom && custom.order !== null) {
@@ -444,6 +490,14 @@ export function registerSettingsCommands(
           ? 'the stored BYOK list (e.g. tensorlake,blaxel); "inherit" uses the Actions list. Placement order is --routing'
           : 'the stored BYOK list (e.g. tensorlake,blaxel). Placement order is --routing',
       )
+      .option(
+        '--min-lifetime <duration|none>',
+        'only place on providers that keep a sandbox running at least this long, e.g. 24h; requests can ask for more, not less; none clears it',
+      )
+      .option(
+        '--pause <files|memory|none>',
+        'only place on providers that can pause a sandbox: files (the filesystem survives) or memory (running processes survive too); requests can raise it, not lower it; none clears it',
+      )
       // Pre-router spelling of --byok-order, kept for existing scripts.
       .addOption(new Option('--order <providers>').hideHelp()),
   );
@@ -454,6 +508,12 @@ export function registerSettingsCommands(
       (v, a: string[]) => a.concat(v),
       [] as string[],
     );
+  if (lane === 'sandboxes') {
+    set.option(
+      '--os <linux|macos|none>',
+      'the OS a sandbox that names none boots: macos places it only on providers that boot macOS (Tuist, Offstage, Daytona, Namespace; your own key or a ComputeSDK managed account); a create can still pass --os linux unless routing is locked; none (or linux) clears it',
+    );
+  }
   if (lane === 'actions') {
     set.option(
       '--snapshot-pool <provider[:region]=n>',
@@ -478,6 +538,9 @@ export function registerSettingsCommands(
     byok?: string;
     byokOrder?: string;
     order?: string;
+    minLifetime?: string;
+    pause?: string;
+    os?: string;
     cap: string[];
     generalCap?: string;
     orderType?: string;
@@ -521,6 +584,16 @@ export function registerSettingsCommands(
             ? []
             : providerList(flag, byokOrder);
       }
+      // The server merges the rules it's sent; the others keep their saved values.
+      const rules: Record<string, unknown> = {};
+      if (opts.minLifetime !== undefined) {
+        rules.minLifetimeMs = opts.minLifetime.trim() === 'none' ? null : parseDuration(opts.minLifetime, '--min-lifetime');
+      }
+      if (opts.pause !== undefined) {
+        rules.requirePause = opts.pause.trim() === 'none' ? null : parsePauseMode(opts.pause, '--pause');
+      }
+      if (opts.os !== undefined) rules.defaultOs = opts.os.trim() === 'none' ? null : parseOs(opts.os);
+      if (Object.keys(rules).length > 0) routing.rules = rules;
 
       const settingsBody: Record<string, unknown> = {};
       if (opts.cap.length > 0) {
@@ -553,14 +626,14 @@ export function registerSettingsCommands(
       // half-applies, so it changes one or the other.
       if (Object.keys(routing).length > 0 && Object.keys(settingsBody).length > 0) {
         throw new Error(
-          'Change routing (--routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok, --byok-order) and pools in separate commands.',
+          `Change routing (--routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok, --byok-order, --min-lifetime, --pause${lane === 'sandboxes' ? ', --os' : ''}) and pools in separate commands.`,
         );
       }
       if (Object.keys(routing).length === 0 && Object.keys(settingsBody).length === 0) {
         throw new Error(
           lane === 'sandboxes'
-            ? 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, or --warm-pool.'
-            : 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --warm-pool, or --snapshot-pool.',
+            ? 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --min-lifetime, --pause, --os, or --warm-pool.'
+            : 'Nothing to change — pass --routing, --weights, --fallback-strategy, --byok-only, --byok-provider, --byok-order, --min-lifetime, --pause, --warm-pool, or --snapshot-pool.',
         );
       }
       const c = await deps.client(opts);

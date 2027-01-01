@@ -1,5 +1,11 @@
 # @computesdk/cmd
 
+## 0.4.3
+
+### Patch Changes
+
+- 4d95bcb: Shell-escape the path in `rm.auto` so `# @computesdk/cmd, backticks, quotes and backslashes in a path are treated literally instead of being expanded by `sh -c`, and so a path starting with `-` is not parsed as an option.
+
 ## 0.4.2
 
 ### Patch Changes

@@ -25,12 +25,13 @@ const compute = boxlite({
 // Create a box with 4 vCPU / 8 GiB
 const sandbox = await compute.instances.create({ sizeClass: 'lg' });
 
-// Run a command
-const result = await sandbox.runCommand('node -v');
-console.log(result.stdout);
-
-// Clean up
-await sandbox.destroy();
+try {
+  // Run a command
+  const result = await sandbox.runCommand('node -v');
+  console.log(result.stdout);
+} finally {
+  await sandbox.destroy();
+}
 ```
 
 Use the `computesdk` skill for the common direct SDK workflow.

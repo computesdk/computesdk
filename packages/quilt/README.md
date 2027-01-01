@@ -39,7 +39,8 @@ Supported config fields:
 - `accessToken` or `QUILT_ACCESS_TOKEN`: Bearer token for JWT-backed deployments
 - `tenantId` or `QUILT_TENANT_ID`: required for snapshot operations
 - `image` or `QUILT_IMAGE`: default container image, defaults to `prod`
-- `timeout` or `QUILT_TIMEOUT_MS`: default provider timeout in milliseconds
+- `timeout`: sandbox lifetime in milliseconds. Quilt containers have no lifetime field (`lifetime: { unknown: true }`), so it sets nothing; the platform enforces its own deadline
+- `operationTimeoutMs` or `QUILT_OPERATION_TIMEOUT_MS`: how long snapshot clone and snapshot create wait for Quilt's async operation (default 5 minutes)
 - `publishedServiceAuthMode` or `QUILT_PUBLISHED_SERVICE_AUTH_MODE`: `service_token` or `public`
 - `publishedServiceTtlSecs` or `QUILT_PUBLISHED_SERVICE_TTL_SECS`: optional published-service TTL
 - `pollIntervalMs` or `QUILT_POLL_INTERVAL_MS`: async operation polling interval

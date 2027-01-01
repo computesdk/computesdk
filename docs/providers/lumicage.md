@@ -78,16 +78,32 @@ interface LumiCageConfig {
   apiKey?: string;
   /** Domain - if not provided, will use LUMICAGE_DOMAIN, then lumicage.dev */
   domain?: string;
-  /** Template to boot per standard sizeClass */
+  /** Template to boot per standard sizeClass (defaults to platform public `base-xs`..`base-xl`) */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
   /** Sandbox timeout in milliseconds */
   timeout?: number;
+  /** 'base' or 'pro': declares that plan's maximum lifetime */
+  lifetimePlan?: 'base' | 'pro';
 }
 ```
 
 ## Standard sizes
 
-A LumiCage template fixes CPU and memory. `sizeClass` boots the template set for that size in `sizeTemplates`; a size without one is `unconfigured`, `sizeClass` with `templateId` or `snapshotId` is `unsupported`, and with native `cpuCount` or `memoryMB` a `conflict`. Build templates from a Dockerfile with the E2B SDK's `Template.build()` or the E2B CLI (`E2B_DOMAIN=lumicage.dev`). The CPU and memory allowed per sandbox depend on the account's plan.
+A LumiCage template fixes CPU and memory. `sizeClass` boots the platform-provided public `base-*` templates by default:
+
+| `sizeClass` | Template | vCPU / Memory | Plan |
+| --- | --- | --- | --- |
+| `xs` | `base-xs` | 1 vCPU / 1 GiB | Base & Pro |
+| `sm` | `base-sm` | 1 vCPU / 2 GiB | Base & Pro |
+| `md` | `base-md` | 2 vCPU / 4 GiB | Base & Pro |
+| `lg` | `base-lg` | 4 vCPU / 8 GiB | Base & Pro |
+| `xl` | `base-xl` | 8 vCPU / 16 GiB | Pro only (rejected on Base) |
+
+Override any tier via `sizeTemplates`. `2xl` and `3xl` are `unknown` unless mapped in `sizeTemplates`. `sizeClass` with `templateId` or `snapshotId` is `unsupported`, and with native `cpuCount` or `memoryMB` is a `conflict`. `xl` requires a Pro account and is rejected by LumiCage on Base accounts (which cap at 4 vCPU / 8 GiB). You can also build custom templates with the E2B SDK's `Template.build()` or the E2B CLI (`E2B_DOMAIN=lumicage.dev`).
+
+## Lifetime
+
+A sandbox lives 300,000 ms by default (`timeout`). `instance.extendLifetime(ms)` moves its current end time `ms` later. The declared maximum is Base's 1 hour; set `lifetimePlan: 'pro'` to declare Pro's 24 hours. A `timeout` is sent as given either way. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
 
 ## Limitations
 

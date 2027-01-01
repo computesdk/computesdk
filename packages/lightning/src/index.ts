@@ -10,33 +10,17 @@
  * is (re)applied from the provider config before every collection operation.
  */
 
-import { defineProvider, createConfigGate, createConfigStamp, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, createConfigGate, createConfigStamp } from '@computesdk/provider';
 
-import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions, InstanceSizeClass } from '@computesdk/provider';
+import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions, CreateSnapshotOptions, ListSnapshotsOptions } from '@computesdk/provider';
+import { lightningLifetime, lightningCommandLimit, lightningPauseCapabilities, LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata, lightningSizes, lightningSnapshotCapabilities } from './metadata';
+import type { LightningConfig } from './metadata';
+
+export { LIGHTNING_SIZE_INSTANCE_TYPES, lightningMetadata };
+export type { LightningConfig };
 
 /** Default instance type used when none is supplied via config. */
 const DEFAULT_INSTANCE_TYPE = 'cpu-1';
-
-/**
- * Lightning's listed CPU instance types (docs: platform/build/sandbox#instance-types) and their
- * default writable disk (SDK `CreateSandboxParams.storageGb`). RAM and disk are listed in GB,
- * read as GiB. Each standard size takes the smallest type whose vCPU and RAM put it in that size.
- */
-export const LIGHTNING_SIZE_INSTANCE_TYPES: Readonly<Partial<Record<InstanceSizeClass, {
-  readonly instanceType: string; readonly vcpus: number; readonly memoryMiB: number; readonly diskMiB?: number;
-}>>> = Object.freeze({
-  // cpu-1's default disk is listed only as "≈5 GB", so no exact diskMiB is declared.
-  xs: Object.freeze({ instanceType: 'cpu-1', vcpus: 1, memoryMiB: 1024 }),
-  md: Object.freeze({ instanceType: 'cpu-2', vcpus: 2, memoryMiB: 8192, diskMiB: 10240 }),
-  lg: Object.freeze({ instanceType: 'cpu-4', vcpus: 4, memoryMiB: 16384, diskMiB: 40960 }),
-  xl: Object.freeze({ instanceType: 'cpu-8', vcpus: 8, memoryMiB: 32768, diskMiB: 61440 }),
-  '2xl': Object.freeze({ instanceType: 'cpu-16', vcpus: 16, memoryMiB: 65536, diskMiB: 81920 }),
-});
-
-const UNSUPPORTED_SIZE_REASONS: Partial<Record<InstanceSizeClass, string>> = {
-  sm: 'Lightning has no 1-vCPU instance type with 2 GiB RAM: cpu-1 has 1 GB, and cpu-2 (2 vCPU / 8 GB) is the md size.',
-  '3xl': 'Lightning\'s largest instance type is cpu-16 (16 vCPU / 64 GB); it has no 32-vCPU type.',
-};
 
 /** Minimal view of the `@lightningai/sdk` `FileStat` we rely on. */
 interface LightningFileStat {
@@ -89,6 +73,16 @@ interface LightningNativeSandbox {
   readonly runtime: string;
   readonly timeout: number;
   readonly createdAt: Date;
+  /** Whether the sandbox was created persistent (files survive a stop). */
+  readonly persistent?: boolean;
+  /** Stop the sandbox; a persistent one is auto-snapshotted first and can be resumed. */
+  stop(): Promise<string>;
+  /** Resume a stopped persistent sandbox from its auto-snapshot, keeping its id. */
+  resume(): Promise<void>;
+  /** Add time (ms, at least 1000) to the sandbox's maximum lifetime. */
+  extendTimeout(timeout: number): Promise<void>;
+  /** Re-read remote state into this object. */
+  refresh(): Promise<void>;
   /** Return the public URL for one of the sandbox's exposed ports; throws if the port was not declared at create time. */
   getPortUrl(port: number | string): string;
   /** Capture a filesystem snapshot of this sandbox (waits for `ready` by default). */
@@ -128,24 +122,7 @@ async function loadSandbox(): Promise<LightningSandboxStatic> {
   return _SandboxClass;
 }
 
-export interface LightningConfig {
-  /** Lightning AI API key - falls back to LIGHTNING_SANDBOX_API_KEY, then LIGHTNING_API_KEY env vars. */
-  apiKey?: string;
-  /** Lightning Cloud base URL - falls back to LIGHTNING_CLOUD_URL, then production. */
-  baseUrl?: string;
-  /** Instance type for new sandboxes (e.g. "cpu-1", "cpu-2", ... "cpu-16"). Defaults to "cpu-1". */
-  instanceType?: string;
-  /** Curated runtime image for new sandboxes (e.g. "node24", "python313"). */
-  runtime?: string;
-  /** Whether new sandboxes persist filesystem state across stops via auto-snapshots. */
-  persistent?: boolean;
-  /** Request spot capacity for new sandboxes. */
-  spot?: boolean;
-  /** Ports to expose on new sandboxes when none are supplied per-create. */
-  ports?: number[];
-  /** Maximum sandbox lifetime in milliseconds before auto-stop. */
-  timeout?: number;
-}
+
 
 /**
  * Resolve the API key from config or environment, throwing a helpful error if missing.
@@ -253,30 +230,28 @@ function toSnapshot(snap: LightningSnapshotData): LightningSnapshot {
   };
 }
 
+/**
+ * The sandbox's deadline as epoch ms, read fresh: `createdAt` plus `timeout`, the "Maximum duration in
+ * milliseconds that the sandbox can run" (@lightningai/sdk dist/sandbox.d.ts); Lightning reports no stop
+ * time of its own. A timeout of 0 means none was set: null.
+ */
+async function deadlineOf(sandbox: LightningNativeSandbox): Promise<number | null> {
+  await sandbox.refresh();
+  if (!sandbox.timeout) return null;
+  const created = sandbox.createdAt instanceof Date ? sandbox.createdAt.getTime() : NaN;
+  if (!Number.isFinite(created)) {
+    throw new Error(`Lightning did not report when sandbox ${sandbox.sandboxId} was created, so its deadline is unknown.`);
+  }
+  return created + sandbox.timeout;
+}
+
 export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>({
   name: 'lightning',
-  sizes: (_config, profile, options) => {
-    if (options?.instanceType !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with the native Lightning instanceType');
-    }
-    const storageGb = options?.storageGb;
-    if (storageGb !== undefined && (typeof storageGb !== 'number' || !Number.isSafeInteger(storageGb) || storageGb < 0)) {
-      throw new InstanceSizeError('invalid', 'storageGb must be a non-negative integer number of GB');
-    }
-    const shape = LIGHTNING_SIZE_INSTANCE_TYPES[profile.sizeClass];
-    if (!shape) {
-      return { status: 'unsupported', reason: UNSUPPORTED_SIZE_REASONS[profile.sizeClass] ?? `Lightning has no instance type for ${profile.sizeClass}.` };
-    }
-    // A storageGb override replaces the instance type's default disk; 0 inherits it.
-    const diskMiB = storageGb ? storageGb * 1024 : shape.diskMiB;
-    return {
-      status: 'supported',
-      nativeOptions: { instanceType: shape.instanceType },
-      resolved: { vcpus: shape.vcpus, memoryMiB: shape.memoryMiB, ...(diskMiB === undefined ? {} : { diskMiB }) },
-    };
-  },
+  sizes: lightningSizes,
   methods: {
     instances: {
+      lifetime: lightningLifetime,
+      commandLimit: lightningCommandLimit,
       create: async (config: LightningConfig, options?: CreateInstanceOptions) => {
         const {
           timeout: optTimeout,
@@ -303,8 +278,10 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
         const ports = (optPorts && optPorts.length > 0) ? optPorts : config.ports;
         if (ports && ports.length > 0) params.ports = ports;
 
+        // Lightning's `timeout` is the absolute lifetime in ms; omitted, the
+        // sandbox runs until deleted (see `lightningLifetime`).
         const timeout = optTimeout ?? config.timeout;
-        if (timeout) params.timeout = timeout;
+        if (timeout) params.timeout = Math.ceil(timeout);
 
         if (config.runtime) params.runtime = config.runtime;
         if (config.spot !== undefined) params.spot = config.spot;
@@ -392,14 +369,37 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
             durationMs: Date.now() - startTime,
           };
         } catch (error) {
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          throw Object.assign(new Error(`Lightning runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
+
+      // Lightning stop() deletes a non-persistent sandbox, so only a persistent
+      // one is paused (files kept, processes not; see lightningPauseCapabilities).
+      pause: (sandbox: LightningNativeSandbox) => withStamped(sandbox, async () => {
+        if (sandbox.persistent === false) {
+          throw new Error('Lightning can only pause a persistent sandbox (create it with persistent: true); stopping any other sandbox deletes it.');
+        }
+        await sandbox.stop();
+      }),
+      resume: (sandbox: LightningNativeSandbox) => withStamped(sandbox, async () => {
+        await sandbox.resume();
+        return sandbox;
+      }),
+      pauseCapabilities: lightningPauseCapabilities,
+
+      // No `maxMs`: Lightning publishes no lifetime cap (see lightningLifetime).
+      // extendTimeout "Add[s] time to the sandbox's maximum lifetime" (@lightningai/sdk dist/sandbox.d.ts),
+      // so the deadline (deadlineOf) moves `ms` later as is. A sandbox with no timeout is left alone: adding
+      // to it would give it a limit. Lightning refuses under 1000 ms ("Must be at least 1000ms"), so a shorter
+      // extension is rounded up to 1000 ms: it only ever adds time.
+      getExpiresAt: (sandbox: LightningNativeSandbox) => withStamped(sandbox, async () => {
+        const deadline = await deadlineOf(sandbox);
+        return deadline === null ? null : new Date(deadline);
+      }),
+      extendLifetime: (sandbox: LightningNativeSandbox, ms: number) => withStamped(sandbox, async () => {
+        if (await deadlineOf(sandbox) === null) return;
+        await sandbox.extendTimeout(Math.max(Math.ceil(ms), 1000));
+      }),
 
       getInfo: async (sandbox: LightningNativeSandbox): Promise<InstanceInfo> => ({
         id: sandbox.sandboxId,
@@ -472,6 +472,7 @@ export const lightning = defineProvider<LightningNativeSandbox, LightningConfig>
     },
 
     snapshot: {
+      capabilities: lightningSnapshotCapabilities,
       // Capture a filesystem snapshot of an existing sandbox. Lightning snapshots
       // are unnamed, so `options.name`/`options.metadata` are accepted for API
       // parity but not persisted. Restore via `snapshotId` on sandbox create.

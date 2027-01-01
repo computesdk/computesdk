@@ -13,12 +13,15 @@ import type {
   InstanceInfo,
   CreateInstanceOptions,
   RunCommandOptions,
+  DeclaredCommandLimit,
+  DeclaredLifetime,
+  PauseCapabilities,
 } from '@computesdk/provider';
 import {
   PROVIDER,
   DEFAULT_DEPLOYMENT_PLAN,
   DEFAULT_KEEP_ALIVE_COMMAND,
-  DEFAULT_TIMEOUT_MS,
+  DEFAULT_READY_TIMEOUT_MS,
   type Runtime,
   type NorthflankProtocol,
   type NorthflankPort,
@@ -47,7 +50,8 @@ interface NorthflankSandboxHandle {
   serviceName: string;
   runtime: Runtime;
   createdAt: Date;
-  timeout: number;
+  /** Budget for the first exec to retry while the container starts (not a lifetime). */
+  readyTimeoutMs: number;
   config: NorthflankConfig;
   api: ApiClient;
   instanceName?: string;
@@ -66,7 +70,7 @@ async function execWithReadiness<T>(
   if (handle.ready) return attempt();
   const result = await withExecRetry(attempt, {
     serviceId: handle.serviceId,
-    timeoutMs: handle.timeout,
+    timeoutMs: handle.readyTimeoutMs,
   });
   handle.ready = true;
   return result;
@@ -161,6 +165,26 @@ function withCommandOptions(command: string, options?: RunCommandOptions): strin
   return full;
 }
 
+/**
+ * Northflank deployment services run until deleted: "Is there a time limit? No. A sandbox can
+ * run for seconds or for weeks" (https://northflank.com/product/sandboxes), and "You can run an
+ * image built on Northflank continuously using a deployment service"
+ * (https://northflank.com/docs/v1/application/run/run-an-image-continuously). No plan sleeps a
+ * service: the free Sandbox plan is "Always on, no sleeping" (https://northflank.com/pricing).
+ * The service API has no lifetime/TTL field (`@northflank/js-client` `api-client.d.ts`), and only
+ * an explicit `pause.service` scales one to zero.
+ */
+export const northflankLifetime: DeclaredLifetime = { unbounded: true };
+/**
+ * One foreground command runs over the exec WebSocket (`execServiceCommand`, @northflank/js-client
+ * 0.9.5), which sets no command timeout, and `runCommand` here sends none (`timeout` is not
+ * passed on). Northflank documents no exec time limit
+ * (https://northflank.com/docs/v1/api/execute-command). So the command limit is unknown.
+ */
+export const northflankCommandLimit: DeclaredCommandLimit = { unknown: true };
+/** `pause.service` scales the service to zero; `resume.service` starts a fresh container. */
+export const northflankPauseCapabilities: PauseCapabilities = { memory: false };
+
 /** northflank.com/pricing deployment plans, by vCPU / GB. */
 const NORTHFLANK_SIZE_PLANS: Record<string, string> = {
   xs: 'nf-compute-100-1', sm: 'nf-compute-100-2', md: 'nf-compute-200-4',
@@ -189,7 +213,8 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
         const internalDeployment = opts.internalDeployment ?? config.internalDeployment;
         const portsInput = opts.ports ?? config.ports;
         const ports = portsInput?.map(normalizePort);
-        const timeout = opts.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
+        // No lifetime field on a Northflank service: `timeout` is ignored (the platform enforces it).
+        const readyTimeoutMs = config.readyTimeoutMs ?? config.timeout ?? DEFAULT_READY_TIMEOUT_MS;
         const serviceName = generateServiceName(p, opts.name);
         const plan = opts.deploymentPlan ?? config.deploymentPlan ?? DEFAULT_DEPLOYMENT_PLAN;
 
@@ -251,7 +276,7 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
             serviceName,
             runtime,
             createdAt: new Date(),
-            timeout,
+            readyTimeoutMs,
             config,
             api: client,
             instanceName: undefined,
@@ -275,7 +300,7 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
               serviceName: service.name,
               runtime: config.runtime ?? 'node',
               createdAt: new Date(service.createdAt),
-              timeout: config.timeout ?? DEFAULT_TIMEOUT_MS,
+              readyTimeoutMs: config.readyTimeoutMs ?? config.timeout ?? DEFAULT_READY_TIMEOUT_MS,
               config,
               api: client,
               instanceName: undefined,
@@ -307,7 +332,7 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
                 serviceName: svc.name,
                 runtime,
                 createdAt: new Date((svc as { createdAt?: string }).createdAt ?? Date.now()),
-                timeout: config.timeout ?? DEFAULT_TIMEOUT_MS,
+                readyTimeoutMs: config.readyTimeoutMs ?? config.timeout ?? DEFAULT_READY_TIMEOUT_MS,
                 config,
                 api: client,
                 instanceName: undefined,
@@ -378,7 +403,8 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
           provider: PROVIDER,
           status: mapStatus(service.status.deployment?.status, service.servicePaused),
           createdAt: new Date(service.createdAt),
-          timeout: sandbox.timeout,
+          // Northflank services have no lifetime.
+          timeout: 0,
           metadata: {
             runtime: sandbox.runtime,
             projectId: sandbox.config.projectId,
@@ -447,6 +473,23 @@ const createNorthflankProvider = defineProvider<NorthflankSandboxHandle, Northfl
       },
 
       getInstance: (sandbox: NorthflankSandboxHandle) => sandbox,
+
+      lifetime: northflankLifetime,
+      commandLimit: northflankCommandLimit,
+
+      pause: async (sandbox: NorthflankSandboxHandle) => {
+        await sandbox.api.pause.service({ parameters: serviceParams(sandbox.config, sandbox.serviceId) });
+      },
+      resume: async (sandbox: NorthflankSandboxHandle) => {
+        await sandbox.api.resume.service({
+          parameters: serviceParams(sandbox.config, sandbox.serviceId),
+          data: { instances: 1 },
+        });
+        // A resumed service gets a new container; the next exec waits for it again.
+        sandbox.ready = false;
+        sandbox.instanceName = undefined;
+      },
+      pauseCapabilities: northflankPauseCapabilities,
 
       filesystem: {
         readFile: async (sandbox: NorthflankSandboxHandle, path: string) => {

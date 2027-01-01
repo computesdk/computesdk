@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => {
   class NotFoundError extends Error {
@@ -54,6 +54,11 @@ const h = vi.hoisted(() => {
      * queue drains to it, 'active' when never scripted.
      */
     bucketGetStatuses: [] as string[],
+    /** The runtime's deadline; undefined when it runs until stopped. */
+    timeoutAt: '2026-09-25T00:30:00.000Z' as string | undefined,
+    /** What the fake `setTimeout` counts from. */
+    timeoutCountsFrom: 'now' as 'now' | 'start',
+    noStartedAt: false,
   }
 
   const record = (method: string, ...args: unknown[]) => state.calls.push({ method, args })
@@ -115,8 +120,8 @@ const h = vi.hoisted(() => {
     const info = () => ({
       runtimeId: id,
       status: state.statuses.get(id) ?? 'running',
-      startedAt: '2026-09-25T00:00:00.000Z',
-      timeoutAt: '2026-09-25T00:30:00.000Z',
+      startedAt: state.noStartedAt ? undefined : '2026-09-25T00:00:00.000Z',
+      timeoutAt: state.timeoutAt,
       metadata: { team: 'agents' },
       template: 'base-small',
     })
@@ -140,6 +145,12 @@ const h = vi.hoisted(() => {
       },
       refresh: vi.fn(async () => {
         record('refresh', id)
+      }),
+      setTimeout: vi.fn(async (timeout: number) => {
+        record('setTimeout', timeout)
+        const base = state.timeoutCountsFrom === 'start' ? Date.parse(info().startedAt!) : Date.now()
+        state.timeoutAt = new Date(base + timeout * 1000).toISOString()
+        return { message: 'ok', timeout, timeoutAt: state.timeoutAt }
       }),
       runCmd: vi.fn(async (command: string, options: Record<string, unknown> = {}) => {
         record('runCmd', command, options)
@@ -351,6 +362,9 @@ beforeEach(() => {
   h.state.builders = []
   h.state.bucketCreateStatus = 'provisioning'
   h.state.bucketGetStatuses = []
+  h.state.timeoutAt = '2026-09-25T00:30:00.000Z'
+  h.state.timeoutCountsFrom = 'now'
+  h.state.noStartedAt = false
   delete process.env.GRAVIXLAYER_API_KEY
   delete process.env.GRAVIXLAYER_BASE_URL
   delete process.env.GRAVIXLAYER_CLOUD
@@ -497,20 +511,9 @@ describe('create', () => {
     expect(calls('runtime.create')).toHaveLength(0)
   })
 
-  it('rejects a negative or non-finite timeout', async () => {
-    await expect(provider().sandbox.create({ timeout: -1 })).rejects.toThrow(/non-negative finite/)
-    await expect(provider().sandbox.create({ timeout: Number.NaN })).rejects.toThrow(
-      /non-negative finite/,
-    )
+  it.each([-1, 0, Number.NaN])('rejects an invalid lifetime (%s) before creating', async (timeout) => {
+    await expect(provider().sandbox.create({ timeout })).rejects.toMatchObject({ code: 'invalid' })
     expect(calls('runtime.create')).toHaveLength(0)
-  })
-
-  it('allows a zero timeout and passes lifetime 0', async () => {
-    await provider().sandbox.create({ timeout: 0 })
-    expect(calls('runtime.create')[0].args[0]).toMatchObject({
-      timeout: 0,
-      requestTimeoutMs: 180_000,
-    })
   })
 
   it('sends the boot budget as requestTimeoutMs, keeping the lifetime field free', async () => {
@@ -760,6 +763,78 @@ describe('lifecycle', () => {
   it('derives timeout from startedAt and timeoutAt when create timeout was not set', async () => {
     const sandbox = await provider().sandbox.getById(h.ids.live)
     expect((await sandbox!.getInfo()).timeout).toBe(1_800_000)
+  })
+})
+
+describe('lifetime', () => {
+  /** One hour after the fake runtime started, ten minutes before its deadline. */
+  const NOW = Date.parse('2026-09-25T01:00:00.000Z')
+  const timeoutAt = () => Date.parse(h.state.timeoutAt!)
+
+  beforeEach(() => {
+    h.state.timeoutAt = '2026-09-25T01:10:00.000Z'
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('declares no maximum lifetime; counted from now, it overshoots first and then moves the deadline ms later', async () => {
+    const p = provider()
+    expect(p.instances.lifetime).toEqual({ unbounded: true, extendable: true })
+    const sandbox = await p.sandbox.create({ timeout: 60_000 })
+    await sandbox.extendLifetime!(90_500)
+    // Due in 10 minutes, so the target is 691 s from now. The runtime started an
+    // hour ago: the first value is safe under either reading, then the read-back
+    // shows "from now" and it comes down to the target.
+    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([4291, 691])
+    expect(timeoutAt()).toBe(NOW + 691_000)
+    await sandbox.extendLifetime!(1)
+    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([4291, 691, 4292, 692])
+    // The create-time lease no longer describes the runtime; getInfo reads its deadline.
+    expect((await sandbox.getInfo()).timeout).toBe(4_292_000)
+  })
+
+  it('counted from the start, moves the deadline ms later in one call', async () => {
+    h.state.timeoutCountsFrom = 'start'
+    const sandbox = await provider().sandbox.create()
+    await sandbox.extendLifetime!(1_800_000)
+    // The start-to-target time is right under this reading; it never moves the deadline earlier.
+    expect(calls('setTimeout').map((call) => call.args[0])).toEqual([6000])
+    expect(timeoutAt()).toBe(NOW + 600_000 + 1_800_000)
+  })
+
+  it('reports timeoutAt as getExpiresAt, and extend lands on it plus ms', async () => {
+    const sandbox = await provider().sandbox.create()
+    const end = await sandbox.getExpiresAt!()
+    expect(end).toEqual(new Date(NOW + 600_000))
+    await sandbox.extendLifetime!(90_000)
+    expect(timeoutAt()).toBe(end!.getTime() + 90_000)
+    h.state.timeoutAt = undefined
+    expect(await sandbox.getExpiresAt!()).toBeNull()
+  })
+
+  it('never shortens a deadline further out than ms', async () => {
+    h.state.timeoutAt = '2026-09-26T01:00:00.000Z'
+    const sandbox = await provider().sandbox.create()
+    await sandbox.extendLifetime!(60_000)
+    expect(timeoutAt()).toBe(NOW + 86_400_000 + 60_000)
+  })
+
+  it('refuses rather than guesses when the start time is unknown', async () => {
+    const sandbox = await provider().sandbox.create()
+    h.state.noStartedAt = true
+    await expect(sandbox.extendLifetime!(600_000)).rejects.toThrow(/no start time/)
+    expect(calls('setTimeout')).toEqual([])
+  })
+
+  it('leaves a runtime without a deadline alone', async () => {
+    h.state.timeoutAt = undefined
+    const sandbox = await provider().sandbox.create()
+    await sandbox.extendLifetime!(600_000)
+    expect(calls('refresh')).toHaveLength(1)
+    expect(calls('setTimeout')).toHaveLength(0)
   })
 })
 

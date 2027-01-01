@@ -97,7 +97,7 @@ await compute.instances.create({ image: 'docker.io/library/python:3.12' });
 
 ### Sandbox Options
 
-Set a name, env vars, size and lifetime at create. `cpu` is cores, `memory` is MB, and `timeout` is the sandbox's lifetime in milliseconds; it is deleted when that elapses.
+Set a name, env vars, size and lifetime at create. `cpu` is cores, `memory` is MB, and `timeout` is the sandbox's lifetime in milliseconds; it is deleted when that elapses. `extendLifetime(ms)` moves that deadline `ms` later; `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
 
 ```typescript
 await compute.instances.create({

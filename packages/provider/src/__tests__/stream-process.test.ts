@@ -1,8 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   streamCommandViaProcess,
-  TIMEOUT_EXIT_CODE,
-  START_FAILURE_EXIT_CODE
+  TIMEOUT_EXIT_CODE
 } from '../stream-process'
 import type { StreamedProcess } from '../stream-process'
 
@@ -130,7 +129,7 @@ describe('streamCommandViaProcess', () => {
     })
 
     expect(fake.process.kill).toHaveBeenCalled()
-    expect(result.exitCode).toBe(TIMEOUT_EXIT_CODE)
+    expect(result).toMatchObject({ exitCode: TIMEOUT_EXIT_CODE, timedOut: true })
   })
 
   it('returns at the deadline even when the kill never answers', async () => {
@@ -140,7 +139,7 @@ describe('streamCommandViaProcess', () => {
       timeout: 10,
       onStdout: () => {}
     })
-    expect(result.exitCode).toBe(TIMEOUT_EXIT_CODE)
+    expect(result).toMatchObject({ exitCode: TIMEOUT_EXIT_CODE, timedOut: true })
   })
 
   it('does not call a finished command timed out when its status is slow', async () => {
@@ -156,20 +155,23 @@ describe('streamCommandViaProcess', () => {
     })
     fake.exit(0)
 
-    await expect(running).resolves.toMatchObject({ exitCode: 0 })
+    const result = await running
+    expect(result.exitCode).toBe(0)
+    expect(result.timedOut).toBeUndefined()
   })
 
-  it('reports a process that could not be started', async () => {
-    const result = await streamCommandViaProcess(
+  it('throws, keeping the provider error, when the process could not be started', async () => {
+    const original = Object.assign(new Error('Too many requests'), { status: 429 })
+    const run = streamCommandViaProcess(
       async () => {
-        throw new Error('sandbox is not running')
+        throw original
       },
       { onStdout: () => {} }
     )
 
-    expect(result).toMatchObject({
-      stderr: 'sandbox is not running',
-      exitCode: START_FAILURE_EXIT_CODE
+    await expect(run).rejects.toMatchObject({
+      message: 'Could not start the command: Too many requests',
+      cause: original
     })
   })
 })

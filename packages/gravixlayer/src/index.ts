@@ -7,7 +7,7 @@
  * @see https://gravixlayer.ai
  */
 
-import { defineProvider, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider'
+import { defineProvider, isUnifiedVolumeMounts, lifetimeSeconds, resolveVolumeRef } from '@computesdk/provider'
 
 import type {
   CommandResult,
@@ -28,39 +28,20 @@ import type {
 } from '@computesdk/provider'
 import { GravixLayer, Runtime, TemplateBuilder, type RuntimeInfo, type StorageBucket } from 'gravixlayer'
 
+import {
+  GRAVIXLAYER_SIZE_TEMPLATES,
+  gravixlayerCommandLimit,
+  gravixlayerLifetime,
+  gravixlayerSizes,
+  nonempty,
+  sizeTemplateOf,
+  type GravixLayerConfig,
+  gravixlayerPauseCapabilities,
+  gravixlayerSnapshotCapabilities,
+} from './metadata'
+
+export { GRAVIXLAYER_SIZE_TEMPLATES, gravixlayerMetadata, type GravixLayerConfig } from './metadata'
 export type { Runtime as GravixLayerRuntime }
-
-export interface GravixLayerConfig {
-  apiKey?: string
-  baseUrl?: string
-  cloud?: string
-  region?: string
-  timeout?: number
-  maxRetries?: number
-  http2?: boolean
-  /** Template name to boot per standard `sizeClass`; defaults to {@link GRAVIXLAYER_SIZE_TEMPLATES}. */
-  sizeTemplates?: Partial<Record<InstanceSizeClass, string>>
-}
-
-/**
- * GravixLayer fixes CPU and memory when a template is built, so each standard
- * size boots its own template. The platform ships these `base-*` templates
- * with matching shapes; `scripts/provider-setup.mjs gravixlayer` builds them
- * on deployments where they are absent.
- */
-export const GRAVIXLAYER_SIZE_TEMPLATES: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
-  xs: 'base-xsmall',
-  sm: 'base-small',
-  md: 'base-medium',
-  lg: 'base-large',
-  xl: 'base-xlarge',
-  '2xl': 'base-2xlarge',
-})
-
-function sizeTemplateOf(config: GravixLayerConfig, sizeClass: InstanceSizeClass): string | undefined {
-  const name = config.sizeTemplates?.[sizeClass] ?? GRAVIXLAYER_SIZE_TEMPLATES[sizeClass]
-  return typeof name === 'string' && name.trim() ? name : undefined
-}
 
 /** A create that failed because a standard-size template was never built on this project. */
 function missingSizeTemplate(config: GravixLayerConfig, templateId: unknown, error: unknown): string | undefined {
@@ -219,10 +200,13 @@ function toTimeoutSeconds(ms: number, what: string): number {
   return Math.ceil(ms / 1000)
 }
 
-function nonempty(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed === '' ? undefined : trimmed
+/** The runtime's `timeoutAt`, read fresh; null for a runtime without a timeout. */
+async function runtimeTimeoutAt(sandbox: Runtime): Promise<Date | null> {
+  await sandbox.refresh()
+  if (!sandbox.timeoutAt) return null
+  const deadline = Date.parse(sandbox.timeoutAt)
+  if (!Number.isFinite(deadline)) throw new Error(`GravixLayer reported an unreadable timeoutAt (${sandbox.timeoutAt})`)
+  return new Date(deadline)
 }
 
 function resolveClientOptions(config: GravixLayerConfig): ResolvedClientOptions {
@@ -527,16 +511,7 @@ const createGravixLayerProvider = defineProvider<
   GravixLayerSnapshot
 >({
   name: 'gravixlayer',
-  sizes: (config, profile, options) => {
-    if (options?.templateId !== undefined || options?.snapshotId !== undefined || options?.sandboxId !== undefined || nonempty(options?.image)) {
-      return { status: 'unsupported', reason: 'A GravixLayer template or snapshot fixes CPU and memory; drop templateId/image/snapshotId/sandboxId to boot the standard size template.' }
-    }
-    const templateId = sizeTemplateOf(config, profile.sizeClass)
-    if (!templateId) {
-      return { status: 'unknown', reason: 'No GravixLayer size template is set up for this standard shape.' }
-    }
-    return { status: 'supported', nativeOptions: { templateId } }
-  },
+  sizes: gravixlayerSizes,
   methods: {
     instances: {
       create: async (config: GravixLayerConfig, options: CreateInstanceOptions = {}) => {
@@ -744,7 +719,42 @@ const createGravixLayerProvider = defineProvider<
       },
 
       // Pause freezes memory: files and running processes survive resume.
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: gravixlayerPauseCapabilities,
+
+      lifetime: gravixlayerLifetime,
+      commandLimit: gravixlayerCommandLimit,
+      // `Runtime.setTimeout(seconds)` sets a new timeout (POST runtime/{id}/timeout);
+      // the SDK takes a positive whole number of seconds and returns the new `timeoutAt`.
+      // It doesn't say whether the seconds count from now or from the start ("Change how
+      // long the runtime may keep running", gravixlayer dist/index.d.ts), so the target
+      // (the current `timeoutAt` plus ms) is reached by probing, then read back.
+      extendLifetime: async (sandbox: Runtime, ms: number): Promise<void> => {
+        const currentAt = await runtimeTimeoutAt(sandbox)
+        if (!currentAt) return
+        const current = currentAt.getTime()
+        // First send the time from the start to the target: counted from the start
+        // it lands on `target`, counted from now it lands later, so the deadline never
+        // moves earlier. Then read it back; if it landed well past `target`, it counts
+        // from now, so send the time from now to `target`.
+        const now = Date.now()
+        const target = Math.max(current, now) + ms
+        const startedAt = sandbox.startedAt ? Date.parse(sandbox.startedAt) : NaN
+        if (!Number.isFinite(startedAt)) {
+          // Without a start time the safe first step can't be sent, and guessing "from now"
+          // would move the deadline earlier if the API counts from the start.
+          throw new Error(`GravixLayer runtime ${sandbox.runtimeId} reported no start time, so its timeout can't be extended without risking an earlier deadline`)
+        } else {
+          await sandbox.setTimeout(lifetimeSeconds(target - startedAt))
+          await sandbox.refresh()
+          const deadline = sandbox.timeoutAt ? Date.parse(sandbox.timeoutAt) : NaN
+          if (Number.isFinite(deadline) && deadline > target + 5_000) {
+            await sandbox.setTimeout(lifetimeSeconds(target - Date.now()))
+          }
+        }
+        // getInfo reads the lease from startedAt/timeoutAt from now on.
+        createTimeoutMs.delete(sandbox)
+      },
+      getExpiresAt: (sandbox: Runtime) => runtimeTimeoutAt(sandbox),
 
       filesystem: {
         readFile: async (sandbox: Runtime, path: string): Promise<string> => {
@@ -793,9 +803,7 @@ const createGravixLayerProvider = defineProvider<
     },
 
     snapshot: {
-      // Hot snapshots (the default) keep the whole rootfs, `/tmp` included,
-      // and running processes. The source keeps running.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: gravixlayerSnapshotCapabilities,
 
       create: async (
         config: GravixLayerConfig,

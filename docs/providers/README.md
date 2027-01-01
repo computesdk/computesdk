@@ -41,7 +41,7 @@ start setup and create a sandbox on that provider.
 | Freestyle | `freestyle` | `npm create freestyle` |
 | GravixLayer | `gravixlayer` | `npm create gravixlayer` |
 | Isorun | `isorun` | `npm create isorun` |
-| Luxor (formerly Tenki) | `luxor` | `npm create tenki` |
+| Luxor (formerly Tenki) | `luxor` | `npm create luxor` |
 | Microsandbox | `microsandbox` | `npm create microsandbox` |
 | MIOSA | `miosa` | `npm create miosa` |
 | Modal | `modal` | `npm create modal` |

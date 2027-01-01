@@ -49,6 +49,8 @@ an image with `template.create({ name, fromImage })`, then pass its name as
 `templateId`. `sandbox.getInstance()` returns the GravixLayer
 `Runtime` handle for filesystem, services, and other SDK APIs.
 
+**Lifetime:** a runtime runs until destroyed unless created with `timeout`. `instance.extendLifetime(ms)` moves the deadline of a runtime that has a timeout `ms` later (whole seconds) and leaves a runtime without one alone.
+
 Snapshots require a `name` on `snapshot.create` and default to `hot`
 (filesystem and memory, so `/tmp` is restored); pass
 `metadata: { kind: 'cold' }` for a filesystem-only snapshot. Template builds need

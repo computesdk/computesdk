@@ -9,6 +9,7 @@ runProviderTestSuite({
     templateId: process.env.COLLIMATE_TEMPLATE_ID || 'node',
   }),
   supportsFilesystem: true,
+  supportsPauseResume: true,
   skipIntegration: !process.env.COLLIMATE_API_KEY,
   supportsGetUrl: false,
 });

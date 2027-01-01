@@ -1,5 +1,49 @@
 # @computesdk/mosaic
 
+## 0.1.47
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.1.46
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.1.45
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.1.44
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
+## 0.1.43
+
+### Patch Changes
+
+- 15f3940: Return long (detached) commands once the command exits, even when it leaves background processes running. Previously a command such as `nohup worker & echo started` with a timeout of 60s or more waited until its timeout.
+
+## 0.1.42
+
+### Patch Changes
+
+- e3e15cd: Forward `CreateInstanceOptions.timeout` as `max_lifetime_seconds` on `POST /v1/sandboxes` so Mosaic enforces caller-specified sandbox deadlines even while commands remain active, without shortening the create HTTP wait below the caller's timeout or `requestTimeoutMs`.
+- e3e15cd: Implement persistent volume CRUD (`volume.create`, `volume.get`, `volume.list`, `volume.delete`) and unified `CreateInstanceOptions.volumes` mount forwarding in `@computesdk/mosaic`.
+
 ## 0.1.41
 
 ### Patch Changes

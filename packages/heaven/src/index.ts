@@ -3,10 +3,13 @@
  * created through Heaven's /v1 HTTPS API (https://heaven.dev/docs/http-api).
  */
 import { randomBytes } from 'node:crypto';
-import { defineProvider, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider } from '@computesdk/provider';
+import { projectProvider, type HeavenProjectProvider } from './project';
+import { usesSandboxes, heavenLifetime, heavenRegions, heavenSizes, heavenPauseCapabilities, heavenCommandLimit, heavenSnapshotCapabilities } from './metadata';
 import type { InstanceSizeManager, Provider, ProviderSnapshotManager, ProviderTemplateManager, RegionManager } from '@computesdk/provider';
 import type { CreateInstanceOptions, InstanceInfo } from 'computesdk';
 import { apiKeyOf, call, change, domainOf, finished, HeavenError, organizationOf, poolOf } from './client';
+import { createComputer } from './create';
 import { gateOf } from './gate';
 import type { HeavenComputer, HeavenConfig, Operation } from './client';
 import { run, stream } from './commands';
@@ -152,19 +155,11 @@ export interface HeavenProvider extends Provider<HeavenComputer, HeavenTemplate,
 
 const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, HeavenTemplate, HeavenSnapshot>({
   name: 'heaven',
-  // https://heaven.dev/docs/performance#latency: one region, Montreal, Canada.
-  regions: {
-    support: () => ({ placement: 'fixed', regions: { 'ca-central': ['montreal'] } }),
-  },
-  // A Computer takes any whole vCPUs and memory up to its pool's, so every standard size is exact.
-  sizes: (_config, profile, options) => {
-    if (options?.cpu !== undefined || options?.memoryMiB !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Heaven cpu/memoryMiB');
-    }
-    return { status: 'supported', nativeOptions: { cpu: profile.vcpus, memoryMiB: profile.memoryMiB } };
-  },
+  regions: heavenRegions,
+  sizes: heavenSizes,
   methods: {
     instances: {
+      // A Computer runs until it is deleted; `options.timeout` has no Heaven field (see heavenLifetime).
       create: async (config, options) => {
         const body = createBody(config, options);
         const timeoutMs = config.createTimeoutMs ?? 300_000;
@@ -174,7 +169,7 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
         let created: CreateAnswer;
         for (;;) {
           try {
-            created = await change<CreateAnswer>(config, '/v1/computer/create', body, { throwBusy: true });
+            created = await createComputer(config, body, options?.name === undefined);
             break;
           } catch (error) {
             // The pool is creating as many Computers as it creates at once: wait for room, then ask again.
@@ -184,7 +179,7 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
         }
         gate.accepted();
         try {
-          await running(config, created.name, timeoutMs);
+          await running(config, created.name, timeoutMs, created.operation.id);
         } catch (error) {
           // A Computer that never ran is not left behind for the caller to find.
           await change(config, '/v1/computer/delete', { computers: [created.name] }).catch(() => {});
@@ -241,16 +236,15 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
       pause: computer => power(computer, 'pause'),
       resume: computer => power(computer, 'resume'),
       // A paused Computer keeps its memory and processes.
-      pauseCapabilities: { memory: true },
-      // No cap on a Computer's life: it is deleted when asked.
-      lifetime: {},
+      pauseCapabilities: heavenPauseCapabilities,
+      lifetime: heavenLifetime,
+      // Streamed exec: one hour per command (metadata.ts).
+      commandLimit: heavenCommandLimit,
       filesystem: { readFile, writeFile, mkdir, readdir, exists, remove },
       getInstance: computer => computer,
     },
     snapshot: {
-      // The whole disk, taken while the Computer keeps running. A snapshot is kept with its Computer,
-      // and any number of Computers can be created from it. `scope: 'full'` on create saves memory too.
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true },
+      capabilities: heavenSnapshotCapabilities,
       create: createSnapshot,
       list: listSnapshots,
       delete: deleteSnapshot,
@@ -263,11 +257,18 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
   },
 });
 
-export function heaven(config: HeavenConfig = {}): HeavenProvider {
+export type { HeavenProjectProvider } from './project';
+
+export function heaven(config: HeavenConfig & { api: 'sandboxes' }): HeavenProjectProvider;
+export function heaven(config: HeavenConfig & ({ api: 'computers' } | { pool: string })): HeavenProvider;
+export function heaven(config?: HeavenConfig): HeavenProvider | HeavenProjectProvider;
+export function heaven(config: HeavenConfig = {}): HeavenProvider | HeavenProjectProvider {
+  if (usesSandboxes(config)) return projectProvider(config);
   return createHeavenProvider(config) as HeavenProvider;
 }
 
 export { HeavenError } from './client';
-export type { HeavenComputer, HeavenConfig } from './client';
+export type { HeavenComputer } from './client';
+export { heavenMetadata, type HeavenConfig } from './metadata';
 export type { HeavenSnapshot, HeavenSnapshotOptions } from './snapshots';
 export type { HeavenTemplate, HeavenTemplateOptions } from './templates';

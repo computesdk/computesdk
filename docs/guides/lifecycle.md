@@ -40,8 +40,14 @@ try {
 ```
 
 Store the ID in your application to reconnect later. `compute.instances.list()`
-lists running sandboxes. The same organization credentials are required when
-reconnecting.
+lists running and paused sandboxes. `getInfo()` reports a paused one as
+`stopped`, with `metadata.platformStatus: 'paused'` and `metadata.pausedAt`.
+A paused sandbox is billed for storage until you resume or destroy it, and the
+platform destroys one that stays paused for 7 days. The same organization
+credentials are required when reconnecting.
+
+`getInfo().metadata` also says where the sandbox runs: `provider`, `region`,
+`requestedImage` (the image you asked for) and `image` (the image it booted).
 
 {% endtab %}
 {% endtabs %}

@@ -189,3 +189,13 @@ describe('just-bash provider', () => {
     expect(result.stdout.trim()).toBe('hi');
   });
 });
+
+describe('just-bash lifetime', () => {
+  it('declares an unbounded lifetime and ignores the create timeout', async () => {
+    const provider = justBash();
+    expect(provider.sandbox.lifetime).toEqual({ unbounded: true, extendable: false });
+    const sandbox = await provider.sandbox.create({ timeout: 1_000 });
+    expect((await sandbox.getInfo()).timeout).toBe(0);
+    await provider.sandbox.destroy(sandbox.sandboxId);
+  });
+});

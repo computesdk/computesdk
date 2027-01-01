@@ -74,6 +74,10 @@ await sandbox.destroy();
 | `allowInternet` | `BREZEL_ALLOW_INTERNET` | Allows outbound internet access when exactly `true`; defaults to `false`. |
 | `apiTimeoutMs` | — | Timeout for Brezel management API operations, in milliseconds. |
 
+## Lifetime
+
+Every sandbox gets a TTL: 5 minutes unless `timeout` says otherwise, at least 30 seconds and at most 30 days. Brezel cannot lengthen it, so `extendLifetime` is not available.
+
 ## Supported operations
 
 | Method       | Supported | Notes |

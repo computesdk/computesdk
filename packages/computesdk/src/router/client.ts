@@ -7,6 +7,7 @@
  * is the contract.
  */
 
+import { parseServerTiming, type GatewayTiming, type GatewayTimingEvent } from './timing.js';
 
 export const DEFAULT_BASE_URL = 'https://platform.computesdk.com';
 
@@ -70,6 +71,8 @@ export class PlatformApiError extends Error {
   readonly retryable: boolean;
   /** Parsed `Retry-After` in ms, when the response carried the header. */
   retryAfterMs?: number;
+  /** Whose time the failed request spent, when the platform reported it (never on 401 or 403). */
+  timing?: GatewayTiming;
 
   constructor(
     public status: number,
@@ -199,11 +202,37 @@ export function toErrorEnvelope(error: unknown): PlatformErrorEnvelope {
   };
 }
 
+/** What a `PlatformClient` reports besides each call's result. */
+export interface PlatformClientOptions {
+  /** Called with each reply's gateway/provider split (`Server-Timing`); errors it throws are ignored. */
+  onTiming?: (event: GatewayTimingEvent) => void;
+}
+
 export class PlatformClient {
   constructor(
     private readonly auth: PlatformAuth,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly options: PlatformClientOptions = {},
   ) {}
+
+  /**
+   * Hands `onTiming` a split the platform reported: a reply's header, or a
+   * streamed command's last event. A hook that throws never fails the call.
+   */
+  reportTiming(event: GatewayTimingEvent): void {
+    try {
+      this.options.onTiming?.(event);
+    } catch {
+      // The call already succeeded (or failed) on its own; the hook can't change that.
+    }
+  }
+
+  /** A reply's split, reported to `onTiming`; undefined when it carried none. */
+  private timingOf(res: Response, method: string, path: string): GatewayTiming | undefined {
+    const timing = parseServerTiming(res.headers.get('server-timing'));
+    if (timing) this.reportTiming({ method, path, status: res.status, timing });
+    return timing;
+  }
 
   get baseUrl(): string {
     return this.auth.baseUrl;
@@ -220,12 +249,17 @@ export class PlatformClient {
       for (const v of Array.isArray(value) ? value : [value]) url.searchParams.append(key, v);
     }
     const res = await this.fetchImpl(url, { headers: this.headers(), signal: opts?.signal });
-    return this.parse<T>(res);
+    return this.parse<T>(res, 'GET', path);
   }
 
   async post<T>(path: string, body: Record<string, unknown> = {}, opts?: RequestOpts): Promise<T> {
+    return (await this.postTimed<T>(path, body, opts)).body;
+  }
+
+  /** `post`, with the reply's gateway/provider split (`Server-Timing`) when it carried one. */
+  async postTimed<T>(path: string, body: Record<string, unknown> = {}, opts?: RequestOpts): Promise<{ body: T; timing?: GatewayTiming }> {
     const res = await this.postJson(path, body, opts);
-    return this.parse<T>(res);
+    return this.read<T>(res, 'POST', path);
   }
 
   private async postJson(path: string, body: Record<string, unknown>, opts?: RequestOpts, accept?: string): Promise<Response> {
@@ -258,7 +292,7 @@ export class PlatformClient {
   ): Promise<ReadableStream<Uint8Array>> {
     const res = await this.postJson(path, body, opts, 'text/event-stream');
     if (!res.ok) {
-      await this.parse(res); // throws
+      await this.parse(res, 'POST', path); // throws
     }
     if (!res.body) throw new PlatformClientError('stream_ended', 'SSE response has no body');
     return res.body;
@@ -272,7 +306,7 @@ export class PlatformClient {
       body,
       signal: opts?.signal,
     });
-    return this.parse<T>(res);
+    return this.parse<T>(res, 'POST', path);
   }
 
   async put<T>(path: string, body: Record<string, unknown> = {}, opts?: RequestOpts): Promise<T> {
@@ -282,7 +316,7 @@ export class PlatformClient {
       body: JSON.stringify(body),
       signal: opts?.signal,
     });
-    return this.parse<T>(res);
+    return this.parse<T>(res, 'PUT', path);
   }
 
   async patch<T>(path: string, body: Record<string, unknown> = {}, opts?: RequestOpts): Promise<T> {
@@ -292,7 +326,7 @@ export class PlatformClient {
       body: JSON.stringify(body),
       signal: opts?.signal,
     });
-    return this.parse<T>(res);
+    return this.parse<T>(res, 'PATCH', path);
   }
 
   async del<T>(path: string, opts?: RequestOpts): Promise<T> {
@@ -301,7 +335,7 @@ export class PlatformClient {
       headers: this.headers(),
       signal: opts?.signal,
     });
-    return this.parse<T>(res);
+    return this.parse<T>(res, 'DELETE', path);
   }
 
   /**
@@ -323,7 +357,7 @@ export class PlatformClient {
       signal: opts?.signal,
     });
     if (!res.ok) {
-      await this.parse(res); // throws
+      await this.parse(res, 'GET', path); // throws
     }
     if (!res.body) throw new Error('SSE response has no body');
     yield* readSseEvents(res.body);
@@ -349,7 +383,7 @@ export class PlatformClient {
       signal: opts?.signal,
     });
     if (!res.ok) {
-      await this.parse(res); // throws
+      await this.parse(res, 'GET', path); // throws
     }
     if (!res.body) throw new Error('SSE response has no body');
     yield* readSseNamedEvents(res.body);
@@ -381,7 +415,7 @@ export class PlatformClient {
     }
     if (!res.ok) {
       const body = await res.json().catch(() => undefined);
-      throw apiError(res, body);
+      throw apiError(res, body, this.timingOf(res, 'GET', path));
     }
     return new Uint8Array(await res.arrayBuffer());
   }
@@ -396,15 +430,22 @@ export class PlatformClient {
     return headers;
   }
 
-  private async parse<T>(res: Response): Promise<T> {
+  private async parse<T>(res: Response, method: string, path: string): Promise<T> {
+    return (await this.read<T>(res, method, path)).body;
+  }
+
+  /** The reply's JSON and split; a failed reply throws, carrying its split. */
+  private async read<T>(res: Response, method: string, path: string): Promise<{ body: T; timing?: GatewayTiming }> {
+    const timing = this.timingOf(res, method, path);
     const body = await res.json().catch(() => undefined);
-    if (!res.ok) throw apiError(res, body);
-    return body as T;
+    if (!res.ok) throw apiError(res, body, timing);
+    return timing ? { body: body as T, timing } : { body: body as T };
   }
 }
 
-function apiError(res: Response, body: unknown): PlatformApiError {
+function apiError(res: Response, body: unknown, timing?: GatewayTiming): PlatformApiError {
   const error = new PlatformApiError(res.status, errorMessage(body, res.status), body);
+  if (timing) error.timing = timing;
   const retryAfter = res.headers.get('retry-after');
   if (retryAfter) {
     const seconds = Number(retryAfter);

@@ -103,6 +103,10 @@ The provider ships sensible defaults (`defaultDockerConfig`) that are merged wit
 | `getUrl`     | ✅         | Builds a URL from the container's published port bindings, or falls back to the container IP. Requires the port to be exposed via `container.ports`. |
 | `filesystem` | ✅         | Implemented via shell commands inside the container.                                                                                                 |
 
+### Lifetime
+
+No limit: a container runs until it is destroyed.
+
 ### Notes
 
 * Runtime is limited to `'python'` (default `python:3.11-slim`) or `'node'` (default `node:20-alpine`). Passing any other runtime throws.

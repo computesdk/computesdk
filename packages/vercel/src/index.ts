@@ -2,23 +2,27 @@
  * Vercel Provider - Factory-based Implementation
  */
 
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { Sandbox as VercelSandbox, Snapshot as VercelSnapshot, Drive as VercelDrive } from '@vercel/sandbox';
-import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, InstanceSizeError } from '@computesdk/provider';
-import type { InstanceSizeResolver } from '@computesdk/provider';
+import { defineProvider, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { vercelCommandLimit,
+  DEFAULT_TIMEOUT_MS,
+  resolveVercelSize,
+  vercelLifetimeFor,
+  vercelRegions,
+  vercelPauseCapabilities,
+  vercelSnapshotCapabilities,
+  vercelConcurrentCommands,
+} from './metadata';
+import type { VercelConfig } from './metadata';
+
+export { vercelMetadata } from './metadata';
+export type { VercelConfig } from './metadata';
 import { Writable } from 'node:stream';
 
 export type { VercelSandbox, VercelSnapshot };
 
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from '@computesdk/provider';
-
-export interface VercelConfig {
-  token?: string;
-  teamId?: string;
-  projectId?: string;
-  timeout?: number;
-  ports?: number[];
-  daemonSsePort?: number | false;
-}
 
 const DEFAULT_DAEMON_SSE_PORT = 38989;
 
@@ -121,77 +125,53 @@ async function execCommand(sandbox: VercelSandbox, command: string, options?: Ru
       if (timer) clearTimeout(timer);
     }
   } catch (error) {
-    return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+    throw Object.assign(new Error(`Vercel runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 }
 
-// Vercel Sandbox sizing (vercel.com/docs/sandbox/pricing#resource-limits):
-// `resources.vcpus` is 1 or an even number from 2 to 32 (Enterprise max),
-// with 2048 MB RAM per vCPU, so every shape is N vCPU / N*2048 MiB. Disk is a
-// fixed 64 GB, or 32 GB for sandboxes on a (deprecated) `runtime`.
-const VERCEL_MAX_VCPUS = 32;
-const VERCEL_MEMORY_MIB_PER_VCPU = 2048;
-const VERCEL_DISK_MIB = 64 * 1024;
-const VERCEL_RUNTIME_DISK_MIB = 32 * 1024;
-
-const resolveVercelSize: InstanceSizeResolver<VercelConfig> = (_config, profile, options) => {
-  const native = options as Record<string, unknown> | undefined;
-  if (native?.resources !== undefined) {
-    throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Vercel resources');
-  }
-  // vCPU picks the class; RAM follows at 2048 MiB per vCPU, so xs boots 1 vCPU / 2048 MiB (extra RAM).
-  const vcpus = profile.vcpus;
-  const allowed = vcpus === 1 || (vcpus % 2 === 0 && vcpus <= VERCEL_MAX_VCPUS);
-  const memoryMiB = vcpus * VERCEL_MEMORY_MIB_PER_VCPU;
-  if (!allowed || memoryMiB < profile.memoryMiB) {
-    const max = VERCEL_MAX_VCPUS * VERCEL_MEMORY_MIB_PER_VCPU;
-    return { status: 'unsupported', reason: `Vercel Sandbox takes 1 or an even 2-${VERCEL_MAX_VCPUS} vCPU at 2048 MiB per vCPU (max ${VERCEL_MAX_VCPUS} vCPU / ${max} MiB); it has no ${profile.sizeClass} shape (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB).` };
-  }
-  const diskMiB = native?.runtime !== undefined ? VERCEL_RUNTIME_DISK_MIB : VERCEL_DISK_MIB;
-  return { status: 'supported', nativeOptions: { resources: { vcpus } }, resolved: { vcpus, memoryMiB, diskMiB } };
+const RUNTIME_IMAGES: Record<string, string> = {
+  node: 'vercel/sandbox/node:24',
+  node22: 'vercel/sandbox/node:22',
+  node24: 'vercel/sandbox/node:24',
+  node26: 'vercel/sandbox/node:26',
+  python: 'vercel/sandbox/python:3.14',
+  'python3.13': 'vercel/sandbox/python:3.14',
+  'python3.14': 'vercel/sandbox/python:3.14',
 };
 
-const hasFailover = (value: unknown): boolean =>
-  Array.isArray(value) ? value.length > 0 : value !== undefined;
+/**
+ * The running session's deadline as epoch ms, read fresh with `Sandbox.get` (no resume): `expiresAt`, "When
+ * the currently running session will time out", else the session's `startedAt` + `timeout` (@vercel/sandbox
+ * dist/sandbox.d.ts, dist/session.d.ts). Null when no session is running: a stopped sandbox has no deadline.
+ */
+async function deadlineOf(sandbox: VercelSandbox): Promise<number | null> {
+  const creds = handleCredentials.get(sandbox) ?? resolveCredentials({});
+  const fresh = await VercelSandbox.get({ name: sandbox.name, ...credentialParams(creds) } as any);
+  if (fresh.status !== 'running') return null;
+  if (fresh.expiresAt instanceof Date && Number.isFinite(fresh.expiresAt.getTime())) return fresh.expiresAt.getTime();
+  let session: ReturnType<VercelSandbox['currentSession']> | undefined;
+  try { session = fresh.currentSession(); } catch { /* none reported */ }
+  const started = session ? (session.startedAt ?? session.createdAt)?.getTime() : NaN;
+  if (session && Number.isFinite(started) && session.timeout > 0) return started! + session.timeout;
+  throw new Error(`Vercel did not report when sandbox ${sandbox.name}'s session times out.`);
+}
 
-export const vercel = defineProvider<VercelSandbox, VercelConfig>({
+export const vercel = (config: VercelConfig & ProcessRuntimeOptions = {}) => defineProvider<VercelSandbox, VercelConfig>({
   name: 'vercel',
   sizes: resolveVercelSize,
-  // https://vercel.com/docs/regions; iad1 is the SDK's DEFAULT_SANDBOX_REGION.
-  regions: {
-    support: (_config, options) => hasFailover((options as { failoverRegions?: unknown } | undefined)?.failoverRegions)
-      ? { placement: 'unknown', regions: {}, reason: 'Vercel failoverRegions can move the sandbox outside the requested area; drop failoverRegions to place by regionClass.' }
-      : {
-          placement: 'selectable',
-          regions: {
-            'us-east': ['iad1', 'cle1'],
-            'us-west': ['sfo1', 'pdx1'],
-            'ca-central': ['yul1'],
-            'eu-west': ['dub1', 'lhr1', 'cdg1'],
-            'eu-central': ['fra1'],
-            'eu-north': ['arn1'],
-            'ap-south': ['bom1'],
-            'ap-east': ['hkg1'],
-            'ap-northeast': ['hnd1', 'icn1', 'kix1'],
-            'ap-southeast': ['sin1', 'syd1'],
-            'sa-east': ['gru1'],
-            'af-south': ['cpt1'],
-          },
-        },
-    nativeOptions: region => ({ region }),
-  },
+  regions: vercelRegions,
   methods: {
     instances: {
       create: async (config: VercelConfig, options?: CreateInstanceOptions) => {
         const creds = resolveCredentials(config);
         validateCredentials(creds);
-        const timeout = options?.timeout ?? config.timeout ?? 300000;
+        const timeout = options?.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
         try {
           const {
             timeout: _timeout, envs, name, metadata: _metadata,
             templateId, snapshotId: optSnapshotId, sandboxId: _sandboxId,
             namespace: _namespace, directory: _directory,
-            volumes,
+            volumes, runtime: optRuntime,
             ...providerOptions
           } = options || {};
           // `volumes` only counts as unified VolumeMount[] when every entry
@@ -199,7 +179,6 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           // providerOptions and reaches the wire untouched.
           const unifiedVolumes = isUnifiedVolumeMounts(volumes) ? volumes : undefined;
           if (volumes !== undefined && !unifiedVolumes) (providerOptions as any).volumes = volumes;
-          const optRuntime = (options as any)?.runtime;
           const optPorts = (options as any)?.ports;
           const optSource = (options as any)?.source;
 
@@ -215,19 +194,20 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           const ports = mergeExposedPorts(optPorts, config.ports, optDaemonSsePort ?? config.daemonSsePort);
           if (ports && ports.length > 0) params.ports = ports;
 
-          if (optRuntime) {
-            params.runtime =
-              optRuntime === 'node' ? 'node24' :
-              optRuntime === 'python' ? 'python3.13' :
-              optRuntime;
-          }
-
           const snapshotId = optSnapshotId || templateId ||
             (optSource?.type === 'snapshot' && optSource?.snapshotId);
           if (snapshotId) {
             params.source = { type: 'snapshot', snapshotId };
           } else if (optSource) {
             params.source = optSource;
+          }
+
+          if (optRuntime && !params.image && !snapshotId) {
+            const image = RUNTIME_IMAGES[optRuntime];
+            if (!image) {
+              throw new Error(`Unsupported Vercel runtime "${optRuntime}". Pass a container image via \`image\` instead.`);
+            }
+            params.image = image;
           }
 
           // Unified mounts → vercel's {path: {drive, mode}} wire shape.
@@ -250,15 +230,24 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           const sandbox = track(await VercelSandbox.create(params), creds);
           return { instance: sandbox, instanceId: sandbox.name };
         } catch (error) {
+          // The SDK's APIError for a 429 has an empty message: its HTTP status (and
+          // Retry-After) live only on `response`, so name the status in the message
+          // and keep the SDK error as `cause`.
+          const status = (error as { response?: { status?: unknown } } | null)?.response?.status;
+          const statusText = typeof status === 'number' ? `status ${status}` : '';
+          if (status === 429) {
+            throw Object.assign(new Error(`Vercel rate limited the create (${statusText})${error instanceof Error && error.message ? `: ${error.message}` : ''}`), { cause: error });
+          }
           if (error instanceof Error) {
             if (error.message.includes('unauthorized') || error.message.includes('token')) {
-              throw new Error(`Vercel authentication failed. Please check your VERCEL_TOKEN environment variable.`);
+              throw Object.assign(new Error(`Vercel authentication failed. Please check your VERCEL_TOKEN environment variable.`), { cause: error });
             }
             if (error.message.includes('team') || error.message.includes('project')) {
-              throw new Error(`Vercel team/project configuration failed. Check VERCEL_TEAM_ID and VERCEL_PROJECT_ID.`);
+              throw Object.assign(new Error(`Vercel team/project configuration failed. Check VERCEL_TEAM_ID and VERCEL_PROJECT_ID.`), { cause: error });
             }
           }
-          throw new Error(`Failed to create Vercel sandbox: ${error instanceof Error ? error.message : String(error)}`);
+          const message = error instanceof Error ? error.message : String(error);
+          throw Object.assign(new Error(`Failed to create Vercel sandbox: ${[statusText, message].filter(Boolean).join(': ')}`), { cause: error });
         }
       },
 
@@ -328,7 +317,23 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
         return track(resumed, creds);
       },
 
-      pauseCapabilities: { memory: false, createOptions: { persistent: true } },
+      pauseCapabilities: vercelPauseCapabilities,
+
+      lifetime: vercelLifetimeFor(config),
+
+      commandLimit: vercelCommandLimit,
+      concurrentCommands: vercelConcurrentCommands,
+      // extendTimeout "Extend[s] the timeout of the sandbox by the specified duration" (@vercel/sandbox
+      // dist/sandbox.d.ts), so the session's deadline (deadlineOf) moves `ms` later; Vercel refuses more than the
+      // plan allows. Without a running session there is no deadline, and extendTimeout would resume a stopped sandbox.
+      getExpiresAt: async (sandbox: VercelSandbox): Promise<Date | null> => {
+        const deadline = await deadlineOf(sandbox);
+        return deadline === null ? null : new Date(deadline);
+      },
+      extendLifetime: async (sandbox: VercelSandbox, ms: number) => {
+        if (await deadlineOf(sandbox) === null) return;
+        await sandbox.extendTimeout(Math.ceil(ms));
+      },
 
       runCommand: (sandbox: VercelSandbox, command: string, options?: RunCommandOptions) => execCommand(sandbox, command, options),
 
@@ -343,7 +348,7 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
             : status === 'stopping' || status === 'stopped' ? 'stopped'
             : 'running',
           createdAt: sandbox.createdAt,
-          timeout: sandbox.timeout ?? 300000,
+          timeout: sandbox.timeout ?? DEFAULT_TIMEOUT_MS,
           metadata: { vercelSandboxName: sandbox.name, vercelStatus: status },
         };
       },
@@ -430,10 +435,7 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
           : await VercelSnapshot.get({ snapshotId, token: creds.token, teamId: creds.teamId, projectId: creds.projectId });
         await snapshot.delete();
       },
-      // The whole rootfs (/tmp, $HOME, /etc, ...) is restored; processes are
-      // not. Snapshotting stops the source (it still exists and needs
-      // destroying); its next call starts a new session from the snapshot.
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: true, source: 'stopped' },
+      capabilities: vercelSnapshotCapabilities,
     },
 
     template: {
@@ -495,4 +497,4 @@ export const vercel = defineProvider<VercelSandbox, VercelConfig>({
       },
     }
   }
-});
+})(config);

@@ -14,7 +14,7 @@ const runnerEntryPerFormat: Plugin = {
 };
 
 export default defineConfig({
-  entry: ["src/index.ts"],
+  entry: ["src/index.ts", "src/metadata.ts"],
   format: ["cjs", "esm"],
   // Top-level await in the ESM runner entry needs at least es2017 syntax
   // support in the output; Node 18 supports es2022.

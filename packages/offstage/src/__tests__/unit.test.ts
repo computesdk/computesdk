@@ -29,6 +29,25 @@ describe('Offstage provider (local API)', () => {
     api = await startApi();
   });
 
+  it('declares the 24 hour lifetime cap, not extendable', () => {
+    expect(provider().sandbox.lifetime).toEqual({ maxMs: 86_400_000, extendable: false });
+  });
+
+  it('declares its command limit: 10 min by default, 30 min at most', () => {
+    expect(provider().sandbox.commandLimit).toEqual({ maxMs: 1_800_000, defaultMs: 600_000 });
+    expect(provider().instances.commandLimit).toEqual({ maxMs: 1_800_000, defaultMs: 600_000 });
+  });
+
+  // `os` could go wrong by letting a Linux create reach a Mac, or by sending the SDK-only field to the API.
+  it('boots macOS only: os macos creates as usual, os linux is refused before any request', async () => {
+    expect(provider().os.list()).toEqual(['macos']);
+    api.reply(json(201, RECORD));
+    await provider().sandbox.create({ os: 'macos' });
+    expect(bodyOf(api.requests[0])).toEqual({ session: 'headless' });
+    await expect(provider().sandbox.create({ os: 'linux' })).rejects.toMatchObject({ name: 'InstanceOsError', code: 'unsupported' });
+    expect(api.requests).toHaveLength(1);
+  });
+
   afterEach(async () => {
     vi.useRealTimers();
     vi.unstubAllEnvs();

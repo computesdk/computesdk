@@ -569,7 +569,7 @@ describe('getById() guards', () => {
     await expect(provider.sandbox.getById('other')).rejects.toThrow(/not managed by ComputeSDK/);
   });
 
-  it('returned handle has the expected defaults (runtime="node", timeout=120_000)', async () => {
+  it('returned handle has the expected defaults (runtime="node", readyTimeoutMs=120_000)', async () => {
     // Default mock has the prefixed name — no override needed.
     const { northflank } = await import('../index');
     const provider = northflank({ token: 't', projectId: 'p' }); // no runtime/timeout overrides
@@ -580,6 +580,6 @@ describe('getById() guards', () => {
     // `ready` reflects whether that read reached the container.
     expect(typeof handle.ready).toBe('boolean');
     expect(handle.runtime).toBe('node');
-    expect(handle.timeout).toBe(120_000);
+    expect(handle.readyTimeoutMs).toBe(120_000);
   });
 });

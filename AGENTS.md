@@ -4,6 +4,12 @@
 
 This is a TypeScript monorepo (pnpm workspaces) for **ComputeSDK**, a unified SDK for running code in remote sandboxed environments. It is a library, not a deployable application.
 
+### Development runtime
+
+Use Node.js 24 (`nvm use` reads the root `.nvmrc`) and the pnpm version pinned in
+`package.json`. CI and release workflows use Node 24. Published package engine
+ranges describe customer compatibility and are maintained separately.
+
 ### Key commands
 
 All commands are defined in the root `package.json`:

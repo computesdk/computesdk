@@ -6,6 +6,8 @@
  * this shape (re-exported as InstanceInterface).
  */
 
+import type { GatewayTiming } from '../router/timing';
+
 /**
  * Code execution result
  */
@@ -23,6 +25,31 @@ export interface CommandResult {
   stderr: string;
   exitCode: number;
   durationMs: number;
+  /**
+   * True when the command was killed because it ran past its `timeout`.
+   * `exitCode` is then 124, as with coreutils `timeout`, so check this flag
+   * to tell a timeout from a command that exited 124 itself. Absent when the
+   * command finished on its own or the provider can't tell.
+   */
+  timedOut?: boolean;
+  /**
+   * True when `stdout` or `stderr` holds only the end of what the command
+   * wrote: the transport returned the last part of a stream too large to
+   * carry whole. `stdoutBytes`/`stderrBytes` give the full sizes.
+   */
+  truncated?: boolean;
+  /** Bytes the command wrote to stdout, when the provider reports it (more than `stdout` holds when `truncated`). */
+  stdoutBytes?: number;
+  /** Bytes the command wrote to stderr, when the provider reports it (more than `stderr` holds when `truncated`). */
+  stderrBytes?: number;
+  /**
+   * Whose time the request spent, on a command run through the ComputeSDK
+   * gateway: the gateway's own, the provider's, and a command's run through
+   * ComputeSDK's in-sandbox Runtime. Absent from other providers, from a
+   * command over 790 s (it runs as a tracked process), and from servers that
+   * predate it.
+   */
+  timing?: GatewayTiming;
 }
 
 /**
@@ -37,7 +64,10 @@ export interface InstanceInfo {
   status: 'running' | 'stopped' | 'error';
   /** When the instance was created */
   createdAt: Date;
-  /** Execution timeout in milliseconds */
+  /**
+   * The instance's configured lifetime in ms (the create's `timeout`, or the
+   * provider default). 0 when the provider sets none (unbounded) or can't tell.
+   */
   timeout: number;
   /** Additional provider-specific metadata */
   metadata?: Record<string, any>;
@@ -202,6 +232,13 @@ export interface Snapshot {
  * What a provider's snapshots keep, and what the source instance needs.
  * Callers read this before snapshotting, e.g. to create the source with
  * `createOptions` and write state they expect to survive under `path`.
+ *
+ * Declaring it is a claim of both halves: `snapshot.create` captures a
+ * running instance, and `create({ snapshotId })` boots a new instance from
+ * that snapshot. A provider whose snapshots can't seed a new instance declares
+ * none. The conformance suite (`runProviderTestSuite`) round-trips the claim
+ * live, and adapters with a `./metadata` entry declare the same object there
+ * (`snapshot.capabilities`), so routers can read it without the vendor SDK.
  */
 export interface SnapshotCapabilities {
   /** `rootfs`: the whole root filesystem. `volume`: only the volume at `path`. */
@@ -232,15 +269,90 @@ export interface SnapshotCapabilities {
 }
 
 /**
- * How long an instance may live, and whether that can be extended.
+ * The provider's known maximum timeout: the longest `timeout` it honors before
+ * ending the instance, so a router knows where a job of a given length can go.
+ *
+ * Information only. The SDK passes a caller's `timeout` and extensions to the
+ * provider unchanged, since an account may have a higher limit than the one
+ * published; the provider accepts or rejects it. Idle stops, spend caps and
+ * credit pools are not part of the maximum timeout. A maximum that isn't
+ * documented is `unknown`; never read a missing `maxMs` alone as "no limit".
  */
 export interface LifetimeCapabilities {
   /** Lifetime when the caller sets no timeout, in ms. */
   defaultMs?: number;
-  /** Longest lifetime the provider allows, in ms; absent means unbounded. */
+  /**
+   * Longest timeout the provider honors, in ms, including extensions the
+   * adapter completes during create. When it depends on the plan and the plan
+   * isn't known from config, this is the lowest plan's limit; every plan's
+   * limit goes in `maxMsByPlan`.
+   */
   maxMs?: number;
+  /** The provider has no maximum timeout. Never with `maxMs`. */
+  unbounded?: true;
+  /**
+   * The provider routes each create to a backend that does its own lifetime
+   * routing (the hosted platform): `timeout` and `minLifetimeMs` pass through
+   * unchecked, and the backend answers for them.
+   */
+  routed?: true;
+  /** The provider doesn't document its maximum timeout. */
+  unknown?: true;
+  /**
+   * Published maximum timeout by vendor plan, keyed by plan name. A router that
+   * knows the account's plan uses that plan's limit; `maxMs` otherwise.
+   */
+  maxMsByPlan?: Readonly<Record<string, number>>;
   /** Whether `instance.extendLifetime()` is available. */
   extendable: boolean;
+}
+
+/**
+ * The lifetime an adapter declares. Every adapter states its known maximum
+ * timeout (`maxMs`), `unbounded`, or `unknown`. `defaultMs` is what the adapter applies when the caller sets
+ * no `timeout`.
+ */
+export type DeclaredLifetime = (
+  | { readonly maxMs: number; readonly defaultMs?: number; readonly unbounded?: never; readonly routed?: never; readonly unknown?: never; readonly maxMsByPlan?: Readonly<Record<string, number>> }
+  | { readonly unbounded: true; readonly defaultMs?: number; readonly maxMs?: never; readonly routed?: never; readonly unknown?: never }
+  | { readonly routed: true; readonly defaultMs?: never; readonly maxMs?: never; readonly unbounded?: never; readonly unknown?: never }
+  | { readonly unknown: true; readonly defaultMs?: number; readonly maxMs?: never; readonly unbounded?: never; readonly routed?: never }
+);
+
+/**
+ * How long one foreground `runCommand` can run through the adapter. A
+ * declaration only: it doesn't change how commands run, and background
+ * commands (`background: true`) aren't covered.
+ *
+ * - `maxMs`: a cap documented by the vendor or evident in code (vendor exec
+ *   limit, SDK or HTTP timeout, adapter constant) that holds even when the
+ *   caller passes a longer `timeout`.
+ * - `unbounded`: the vendor states commands have no time limit, or the
+ *   infrastructure is self-hosted and the adapter sets none.
+ * - `unknown`: anything else. Silence in the docs is not evidence of no limit.
+ * - `routed`: only the hosted platform provider.
+ *
+ * `defaultMs` is where a command with no `timeout` is stopped, when that is
+ * sooner than `maxMs` (or when there is no maximum).
+ */
+export type DeclaredCommandLimit = (
+  | { readonly maxMs: number; readonly defaultMs?: number; readonly unbounded?: never; readonly routed?: never; readonly unknown?: never }
+  | { readonly unbounded: true; readonly defaultMs?: number; readonly maxMs?: never; readonly routed?: never; readonly unknown?: never }
+  | { readonly routed: true; readonly defaultMs?: never; readonly maxMs?: never; readonly unbounded?: never; readonly unknown?: never }
+  | { readonly unknown: true; readonly defaultMs?: number; readonly maxMs?: never; readonly unbounded?: never; readonly routed?: never }
+);
+
+/**
+ * How to get an instance with a running Docker daemon
+ * (`provider.sandbox.docker`). Declared only when the provider itself supplies
+ * the daemon (a create flag, a vendor image that starts dockerd, or a mounted
+ * daemon socket): `docker run` works for the user `runCommand` runs as, with
+ * nothing to install. A VM that merely lets a caller install and start dockerd
+ * declares nothing.
+ */
+export interface DockerCapabilities {
+  /** Create options that boot an instance with the daemon running. */
+  createOptions?: Record<string, unknown>;
 }
 
 /**
@@ -444,8 +556,10 @@ export interface CreateInstanceOptions extends InstanceResourceOptions {
    * Native CPU/RAM/tier selectors cannot be combined with this field.
    * Standard root/resource context requires enumerable own string-key data
    * properties; callable options, accessors and non-enumerable controls reject.
+   * Either spelling, in any case: `lg` or `large` (`INSTANCE_SIZE_NAMES`);
+   * adapters see the size class.
    */
-  sizeClass?: import('../sizes').InstanceSizeClass;
+  sizeClass?: import('../sizes').InstanceSizeInput;
   /**
    * Standard US placement area (`us`, `us-east`, `us-central`, `us-south`, `us-west`),
    * or an ordered list of them. Never aliases a provider-native `region`.
@@ -459,6 +573,22 @@ export interface CreateInstanceOptions extends InstanceResourceOptions {
    */
   regionMode?: import('../regions').RegionMode;
   /**
+   * Standard GPU request: a GPU size (least GPU memory per GPU) or exact models, a count,
+   * and whether a box the provider can take back is acceptable (`spot`, default false).
+   * Never aliases a provider-native `gpu`. Pins the normally selected provider like `sizeClass`;
+   * a provider that declares no matching GPU fails before create. Combines with `sizeClass`,
+   * which sets the host CPU/RAM where the provider lets them be set apart from the GPU.
+   */
+  gpuClass?: import('../gpus').GpuRequest;
+  /**
+   * Standard operating system: `linux` or `macos`. Never aliases a provider-native
+   * selector (Tuist's `platform`, Namespace's `shape.os`). A requirement, not a
+   * preference: a provider that does not declare the OS fails before create, and
+   * compute moves on to the next provider when it may select another. Omitted: the
+   * provider's own default, which is Linux for every adapter that declares nothing.
+   */
+  os?: import('../os').InstanceOs;
+  /**
    * Select the provider's ephemeral compute surface when it offers both
    * ephemeral and persistent instances.
    *
@@ -471,7 +601,21 @@ export interface CreateInstanceOptions extends InstanceResourceOptions {
    * Providers that offer only one surface ignore this field.
    */
   ephemeral?: boolean;
+  /**
+   * How long the instance may run, in ms, counted from creation. The adapter
+   * maps it to the vendor's absolute lifetime (never an idle timer). Omitted:
+   * the provider's `lifetime.defaultMs`. Must be positive; any length is passed
+   * to the provider unchanged, and the provider accepts or rejects it. A
+   * non-positive value is refused before create (`InstanceLifetimeError`).
+   */
   timeout?: number;
+  /**
+   * Only create on a provider that can keep the instance running at least
+   * this long (ms): its `lifetime.maxMs` is at least this, or it's unbounded.
+   * Fills an omitted `timeout`. A provider that declares no lifetime never
+   * qualifies.
+   */
+  minLifetimeMs?: number;
   /** Provider-agnostic template/image ID to boot from */
   templateId?: string;
   /**
@@ -600,6 +744,8 @@ export interface Instance {
   readonly sizing?: import('../sizes').InstanceSizeMetadata;
   /** Set at create when `regionClass` was resolved locally; `matched: null` means no preference could be met. */
   readonly regionPlacement?: import('../regions').RegionPlacement;
+  /** Set at create when `gpuClass` was resolved: the GPU the adapter declares it booted. */
+  readonly gpuPlacement?: import('../gpus').InstanceGpuMetadata;
 
   /**
    * Attach a volume to this running instance — present only on providers
@@ -625,8 +771,18 @@ export interface Instance {
   resume?(): Promise<void>;
 
   /**
-   * Keep this instance alive for `ms` more from now, within the provider's
-   * `lifetime.maxMs`. Present only on providers that can extend a lifetime.
+   * Move this instance's deadline `ms` later: a sandbox due to stop at 3pm,
+   * extended by 1h, stops at 4pm. An instance with no deadline is left as it
+   * is. `ms` is passed to the provider, which accepts or rejects it. Each call
+   * adds again, so don't retry one that may have succeeded. Present only on
+   * providers that can extend a lifetime.
    */
   extendLifetime?(ms: number): Promise<void>;
+
+  /**
+   * When this instance is due to stop, read fresh from the provider: `null`
+   * when it has no deadline. Present whenever `extendLifetime` is: to bring a
+   * deadline to a target, extend by `target - getExpiresAt()` when positive.
+   */
+  getExpiresAt?(): Promise<Date | null>;
 }

@@ -55,6 +55,11 @@ await machine.destroy();
 
 ## Sizes
 
+`@computesdk/instabox/metadata` exports the standard sizes and lifecycle declarations
+without loading the InstaBox client. The hosted account's `allowedSpecs` determines
+which sizes it can create. The native `diskGiB` option must match the size's data disk
+on the hosted service.
+
 | `sizeClass` | vCPU / RAM |
 |---|---|
 | `md` | 2 / 4 GiB |

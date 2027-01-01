@@ -68,9 +68,14 @@ Create options can override `templateId`, `timeout` and `size`; they also accept
 `envs`, string-valued `metadata` and `snapshotId`.
 
 Sandbox lifetime and command timeout are separate. The sandbox lifetime accepts
-`0` (no deadline) or 1000–2147483647 ms. Command `timeout` accepts 1000–600000 ms,
+`0` (no deadline) or 1000–2147483647 ms; on the Pro trial it is at most 1 hour, so
+the adapter declares a 1-hour `maxMs` (`maxMsByPlan` lists the paid limit). A longer
+create `timeout` is sent as `0` (no deadline). Command `timeout` accepts 1000–600000 ms,
 with the SDK's 60-second default when omitted. Commands do not extend the sandbox
-lifetime. Always destroy sandboxes when you finish.
+lifetime. `sandbox.extendLifetime(ms)` moves the current deadline `ms` later
+(Lizard takes 1000–2147483647 ms from now per call, with no total maximum on paid plans; the Pro trial caps it at 1 hour
+from creation; a longer request is sent unchanged for Lizard to accept or reject) and leaves a sandbox
+without a deadline alone. Set `lifetimePlan: 'paid'` to declare the paid plan's maximum instead of the trial's. Always destroy sandboxes when you finish.
 
 ## Commands and files
 

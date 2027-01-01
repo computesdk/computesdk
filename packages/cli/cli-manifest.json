@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "bin": "compute",
   "package": "@computesdk/cli",
-  "version": "2.7.10",
+  "version": "2.8.9",
   "source": {
     "repo": "computesdk/computesdk",
     "released": false
@@ -1510,6 +1510,8 @@
         "--byok-provider",
         "--byok",
         "--byok-order",
+        "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--org",
@@ -1535,7 +1537,7 @@
         "--json",
         "--help"
       ],
-      "summary": "The org's BYOK providers: their keys and custom rates, shared by Actions and sandboxes"
+      "summary": "The org's BYOK providers: their keys, custom rates and concurrency limits, shared by Actions and sandboxes"
     },
     {
       "path": [
@@ -1576,7 +1578,7 @@
         "--json",
         "--help"
       ],
-      "summary": "One provider's key state, platform rate and custom rate"
+      "summary": "One provider's key state, platform rate, custom rate and concurrency limit"
     },
     {
       "path": [
@@ -1700,6 +1702,59 @@
     },
     {
       "path": [
+        "byok",
+        "concurrency"
+      ],
+      "aliases": [],
+      "args": [],
+      "flags": [
+        "--help"
+      ],
+      "summary": "Concurrency limits: the most sandboxes your key runs at once. A full key routes creates to the next provider"
+    },
+    {
+      "path": [
+        "byok",
+        "concurrency",
+        "set"
+      ],
+      "aliases": [],
+      "args": [
+        "<provider>",
+        "<max>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Run at most <max> sandboxes at once on your key for a provider (owner/admin). Past it, creates place on the next provider"
+    },
+    {
+      "path": [
+        "byok",
+        "concurrency",
+        "clear"
+      ],
+      "aliases": [],
+      "args": [
+        "<provider>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Remove the concurrency limit on your key for a provider (owner/admin)"
+    },
+    {
+      "path": [
         "credits"
       ],
       "aliases": [],
@@ -1810,6 +1865,7 @@
         "--strategy",
         "--ignore",
         "--size",
+        "--os",
         "--region",
         "--region-prefer",
         "--label",
@@ -1819,7 +1875,20 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
+        "--template",
+        "--module",
+        "--connection",
+        "--repo",
+        "--prompt",
+        "--setup-script",
         "--secret",
+        "--count",
+        "--spares",
+        "--ready-timeout",
+        "--deadline",
+        "--max-attempts",
         "--no-use",
         "--no-browser",
         "--quiet",
@@ -1886,9 +1955,12 @@
         "--cpus",
         "--memory-mb",
         "--disk-mb",
+        "--os",
         "--region",
         "--region-prefer",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--allow-untrusted-host",
@@ -2022,6 +2094,92 @@
     {
       "path": [
         "instances",
+        "extend"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "extend"
+        ],
+        [
+          "sbx",
+          "extend"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--for",
+        "--to",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Keep a running instance alive longer: --for moves its deadline later, --to sets its total running time (paused time never counts)"
+    },
+    {
+      "path": [
+        "instances",
+        "pause"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "pause"
+        ],
+        [
+          "sbx",
+          "pause"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Pause a running instance: no compute is billed and its timeout stops; destroyed after 7 days paused"
+    },
+    {
+      "path": [
+        "instances",
+        "resume"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "resume"
+        ],
+        [
+          "sbx",
+          "resume"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Resume a paused instance with the running time it had left"
+    },
+    {
+      "path": [
+        "instances",
         "run"
       ],
       "aliases": [
@@ -2044,6 +2202,7 @@
         "--strategy",
         "--ignore",
         "--size",
+        "--os",
         "--region",
         "--region-prefer",
         "--label",
@@ -2053,6 +2212,14 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
+        "--template",
+        "--module",
+        "--connection",
+        "--repo",
+        "--prompt",
+        "--setup-script",
         "--secret",
         "--no-browser",
         "--keep",
@@ -2646,6 +2813,102 @@
     {
       "path": [
         "instances",
+        "restart"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "restart"
+        ],
+        [
+          "sbx",
+          "restart"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--service",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Restart a running sandbox (Compose service(s) in place, or pause/resume cycle on standard sandboxes)"
+    },
+    {
+      "path": [
+        "instances",
+        "move"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "move"
+        ],
+        [
+          "sbx",
+          "move"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--provider",
+        "--size",
+        "--region",
+        "--keep-source",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Move a running sandbox to another provider/region and/or resize it via a portable OCI snapshot"
+    },
+    {
+      "path": [
+        "instances",
+        "resize"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "resize"
+        ],
+        [
+          "sbx",
+          "resize"
+        ]
+      ],
+      "args": [
+        "[sizeOrSandboxId]",
+        "[size]"
+      ],
+      "flags": [
+        "--size",
+        "--provider",
+        "--region",
+        "--keep-source",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Resize a running sandbox via a portable OCI snapshot (shorthand for `move --size`)"
+    },
+    {
+      "path": [
+        "instances",
         "settings"
       ],
       "aliases": [
@@ -2697,12 +2960,15 @@
         "--byok-provider",
         "--byok",
         "--byok-order",
+        "--min-lifetime",
+        "--pause",
         "--api-key",
         "--base-url",
         "--org",
         "--allow-untrusted-host",
         "--json",
         "--warm-pool",
+        "--os",
         "--help"
       ],
       "summary": "Change the Sandboxes router (owner/admin)"
@@ -2736,6 +3002,638 @@
     },
     {
       "path": [
+        "instances",
+        "templates"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "templates"
+        ],
+        [
+          "sbx",
+          "templates"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Manage reusable sandbox templates and built-in platform starters"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "list"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "templates",
+          "ls"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "list"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "ls"
+        ],
+        [
+          "sbx",
+          "templates",
+          "list"
+        ],
+        [
+          "sbx",
+          "templates",
+          "ls"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List organization sandbox templates and built-in platform starters"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "get"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "templates",
+          "show"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "get"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "show"
+        ],
+        [
+          "sbx",
+          "templates",
+          "get"
+        ],
+        [
+          "sbx",
+          "templates",
+          "show"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show one sandbox template (org template or platform starter) by UUID or slug"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "create"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "templates",
+          "create"
+        ],
+        [
+          "sbx",
+          "templates",
+          "create"
+        ]
+      ],
+      "args": [
+        "<slug>"
+      ],
+      "flags": [
+        "--name",
+        "--description",
+        "--image",
+        "--size",
+        "--timeout-ms",
+        "--module",
+        "--connection",
+        "--secret",
+        "--port",
+        "--env",
+        "--setup-script",
+        "--warm-pool",
+        "--source-snapshot-id",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Create an organization sandbox template"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "update"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "templates",
+          "update"
+        ],
+        [
+          "sbx",
+          "templates",
+          "update"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--slug",
+        "--name",
+        "--description",
+        "--clear-description",
+        "--image",
+        "--clear-image",
+        "--size",
+        "--timeout-ms",
+        "--module",
+        "--clear-modules",
+        "--connection",
+        "--clear-connections",
+        "--secret",
+        "--clear-secrets",
+        "--port",
+        "--clear-ports",
+        "--env",
+        "--clear-env",
+        "--setup-script",
+        "--clear-setup-script",
+        "--warm-pool",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Update an organization sandbox template by UUID or slug"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "delete"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "templates",
+          "rm"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "delete"
+        ],
+        [
+          "sandboxes",
+          "templates",
+          "rm"
+        ],
+        [
+          "sbx",
+          "templates",
+          "delete"
+        ],
+        [
+          "sbx",
+          "templates",
+          "rm"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Delete an organization sandbox template by UUID or slug"
+    },
+    {
+      "path": [
+        "instances",
+        "templates",
+        "build"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "templates",
+          "build"
+        ],
+        [
+          "sbx",
+          "templates",
+          "build"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--wait",
+        "--wait-timeout",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Trigger an asynchronous Stage-2 OCI cache build for an organization template"
+    },
+    {
+      "path": [
+        "instances",
+        "connections"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "connections"
+        ],
+        [
+          "sbx",
+          "connections"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List available org connections or inspect and swap brokered connections on a running sandbox"
+    },
+    {
+      "path": [
+        "instances",
+        "connections",
+        "list"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "connections",
+          "ls"
+        ],
+        [
+          "sandboxes",
+          "connections",
+          "list"
+        ],
+        [
+          "sandboxes",
+          "connections",
+          "ls"
+        ],
+        [
+          "sbx",
+          "connections",
+          "list"
+        ],
+        [
+          "sbx",
+          "connections",
+          "ls"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List available model gateway connections and GitHub repositories"
+    },
+    {
+      "path": [
+        "instances",
+        "connections",
+        "get"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "connections",
+          "get"
+        ],
+        [
+          "sbx",
+          "connections",
+          "get"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show brokered connections currently attached to a sandbox (never prints secrets)"
+    },
+    {
+      "path": [
+        "instances",
+        "connections",
+        "set"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "connections",
+          "set"
+        ],
+        [
+          "sbx",
+          "connections",
+          "set"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--connection",
+        "--clear",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Swap or clear the brokered inference connection and model on a running sandbox live"
+    },
+    {
+      "path": [
+        "instances",
+        "backups"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "backups"
+        ],
+        [
+          "sbx",
+          "backups"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Inspect, schedule, and trigger OCI backups for a sandbox"
+    },
+    {
+      "path": [
+        "instances",
+        "backups",
+        "list"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "backups",
+          "ls"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "list"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "ls"
+        ],
+        [
+          "sbx",
+          "backups",
+          "list"
+        ],
+        [
+          "sbx",
+          "backups",
+          "ls"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show a sandbox's backup schedule and list its backup snapshots"
+    },
+    {
+      "path": [
+        "instances",
+        "backups",
+        "schedule"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "backups",
+          "set"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "schedule"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "set"
+        ],
+        [
+          "sbx",
+          "backups",
+          "schedule"
+        ],
+        [
+          "sbx",
+          "backups",
+          "set"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--enable",
+        "--disable",
+        "--cadence",
+        "--retention",
+        "--utc-hour",
+        "--path",
+        "--clear-paths",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Enable, update, or disable automatic scheduled OCI backups for a sandbox"
+    },
+    {
+      "path": [
+        "instances",
+        "backups",
+        "create"
+      ],
+      "aliases": [
+        [
+          "instances",
+          "backups",
+          "now"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "create"
+        ],
+        [
+          "sandboxes",
+          "backups",
+          "now"
+        ],
+        [
+          "sbx",
+          "backups",
+          "create"
+        ],
+        [
+          "sbx",
+          "backups",
+          "now"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--path",
+        "--visibility",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Trigger an immediate on-demand OCI backup snapshot for a running sandbox"
+    },
+    {
+      "path": [
+        "instances",
+        "group"
+      ],
+      "aliases": [
+        [
+          "sandboxes",
+          "group"
+        ],
+        [
+          "sbx",
+          "group"
+        ]
+      ],
+      "args": [
+        "<groupId>"
+      ],
+      "flags": [
+        "--wait",
+        "--release",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show a sandbox group (from `compute new --count`); --wait holds until it is ready, --release destroys it"
+    },
+    {
+      "path": [
         "new"
       ],
       "aliases": [],
@@ -2749,6 +3647,7 @@
         "--strategy",
         "--ignore",
         "--size",
+        "--os",
         "--region",
         "--region-prefer",
         "--label",
@@ -2758,7 +3657,20 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
+        "--template",
+        "--module",
+        "--connection",
+        "--repo",
+        "--prompt",
+        "--setup-script",
         "--secret",
+        "--count",
+        "--spares",
+        "--ready-timeout",
+        "--deadline",
+        "--max-attempts",
         "--no-use",
         "--no-browser",
         "--quiet",
@@ -2870,6 +3782,7 @@
         "--strategy",
         "--ignore",
         "--size",
+        "--os",
         "--region",
         "--region-prefer",
         "--label",
@@ -2879,6 +3792,14 @@
         "--memory-mb",
         "--disk-mb",
         "--timeout-ms",
+        "--min-lifetime",
+        "--pause",
+        "--template",
+        "--module",
+        "--connection",
+        "--repo",
+        "--prompt",
+        "--setup-script",
         "--secret",
         "--no-browser",
         "--keep",
@@ -3084,6 +4005,430 @@
         "--help"
       ],
       "summary": "Resolve the provider's public URL for a port"
+    },
+    {
+      "path": [
+        "restart"
+      ],
+      "aliases": [],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--service",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Restart a running sandbox (Compose service(s) in place, or pause/resume cycle on standard sandboxes)"
+    },
+    {
+      "path": [
+        "move"
+      ],
+      "aliases": [],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--provider",
+        "--size",
+        "--region",
+        "--keep-source",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Move a running sandbox to another provider/region and/or resize it via a portable OCI snapshot"
+    },
+    {
+      "path": [
+        "resize"
+      ],
+      "aliases": [],
+      "args": [
+        "[sizeOrSandboxId]",
+        "[size]"
+      ],
+      "flags": [
+        "--size",
+        "--provider",
+        "--region",
+        "--keep-source",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--allow-untrusted-host",
+        "--json",
+        "--org",
+        "--help"
+      ],
+      "summary": "Resize a running sandbox via a portable OCI snapshot (shorthand for `move --size`)"
+    },
+    {
+      "path": [
+        "templates"
+      ],
+      "aliases": [],
+      "args": [],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Manage reusable sandbox templates and built-in platform starters"
+    },
+    {
+      "path": [
+        "templates",
+        "list"
+      ],
+      "aliases": [
+        [
+          "templates",
+          "ls"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List organization sandbox templates and built-in platform starters"
+    },
+    {
+      "path": [
+        "templates",
+        "get"
+      ],
+      "aliases": [
+        [
+          "templates",
+          "show"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show one sandbox template (org template or platform starter) by UUID or slug"
+    },
+    {
+      "path": [
+        "templates",
+        "create"
+      ],
+      "aliases": [],
+      "args": [
+        "<slug>"
+      ],
+      "flags": [
+        "--name",
+        "--description",
+        "--image",
+        "--size",
+        "--timeout-ms",
+        "--module",
+        "--connection",
+        "--secret",
+        "--port",
+        "--env",
+        "--setup-script",
+        "--warm-pool",
+        "--source-snapshot-id",
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Create an organization sandbox template"
+    },
+    {
+      "path": [
+        "templates",
+        "update"
+      ],
+      "aliases": [],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--slug",
+        "--name",
+        "--description",
+        "--clear-description",
+        "--image",
+        "--clear-image",
+        "--size",
+        "--timeout-ms",
+        "--module",
+        "--clear-modules",
+        "--connection",
+        "--clear-connections",
+        "--secret",
+        "--clear-secrets",
+        "--port",
+        "--clear-ports",
+        "--env",
+        "--clear-env",
+        "--setup-script",
+        "--clear-setup-script",
+        "--warm-pool",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Update an organization sandbox template by UUID or slug"
+    },
+    {
+      "path": [
+        "templates",
+        "delete"
+      ],
+      "aliases": [
+        [
+          "templates",
+          "rm"
+        ]
+      ],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Delete an organization sandbox template by UUID or slug"
+    },
+    {
+      "path": [
+        "templates",
+        "build"
+      ],
+      "aliases": [],
+      "args": [
+        "<id>"
+      ],
+      "flags": [
+        "--wait",
+        "--wait-timeout",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Trigger an asynchronous Stage-2 OCI cache build for an organization template"
+    },
+    {
+      "path": [
+        "connections"
+      ],
+      "aliases": [],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List available org connections or inspect and swap brokered connections on a running sandbox"
+    },
+    {
+      "path": [
+        "connections",
+        "list"
+      ],
+      "aliases": [
+        [
+          "connections",
+          "ls"
+        ]
+      ],
+      "args": [],
+      "flags": [
+        "--quiet",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "List available model gateway connections and GitHub repositories"
+    },
+    {
+      "path": [
+        "connections",
+        "get"
+      ],
+      "aliases": [],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show brokered connections currently attached to a sandbox (never prints secrets)"
+    },
+    {
+      "path": [
+        "connections",
+        "set"
+      ],
+      "aliases": [],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--connection",
+        "--clear",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Swap or clear the brokered inference connection and model on a running sandbox live"
+    },
+    {
+      "path": [
+        "backups"
+      ],
+      "aliases": [],
+      "args": [],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Inspect, schedule, and trigger OCI backups for a sandbox"
+    },
+    {
+      "path": [
+        "backups",
+        "list"
+      ],
+      "aliases": [
+        [
+          "backups",
+          "ls"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Show a sandbox's backup schedule and list its backup snapshots"
+    },
+    {
+      "path": [
+        "backups",
+        "schedule"
+      ],
+      "aliases": [
+        [
+          "backups",
+          "set"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--enable",
+        "--disable",
+        "--cadence",
+        "--retention",
+        "--utc-hour",
+        "--path",
+        "--clear-paths",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Enable, update, or disable automatic scheduled OCI backups for a sandbox"
+    },
+    {
+      "path": [
+        "backups",
+        "create"
+      ],
+      "aliases": [
+        [
+          "backups",
+          "now"
+        ]
+      ],
+      "args": [
+        "[sandboxId]"
+      ],
+      "flags": [
+        "--path",
+        "--visibility",
+        "--api-key",
+        "--base-url",
+        "--org",
+        "--allow-untrusted-host",
+        "--json",
+        "--help"
+      ],
+      "summary": "Trigger an immediate on-demand OCI backup snapshot for a running sandbox"
     },
     {
       "path": [

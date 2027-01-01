@@ -1,5 +1,60 @@
 # @computesdk/miosa
 
+## 1.2.33
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 1.2.32
+
+### Patch Changes
+
+- 9ba7047: `runCommand` now throws when the provider API call itself fails (network error, rate limit, auth, sandbox not running), instead of returning a fake `exitCode: 127` result with the error in `stderr`. This matches the documented contract (docs/sdk/errors.md): a command that runs and exits nonzero is still returned in `exitCode`; an API failure throws. The thrown error keeps the SDK's original error on `cause`, so its status, code and retry hints survive. Command timeouts still return `124`, and Modal now reports its SDK timeout on a timed command as `124` too. The shared `streamCommandViaProcess` helper (used by E2B, Bead, Lumicage and others) also throws when the process can't be started, instead of returning `START_FAILURE_EXIT_CODE` (127, now deprecated), and Namespace throws when its command stream ends without an exit status.
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 1.2.31
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 1.2.30
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
+## 1.2.29
+
+### Patch Changes
+
+- 1e8149c: Bump provider SDKs to their latest npm releases:
+
+  - @computesdk/aws: `@aws-sdk/client-bedrock-agentcore` 3.1187.0 -> 3.1189.0
+  - @computesdk/aws: `@aws-sdk/client-ec2` 3.1187.0 -> 3.1189.0
+  - @computesdk/aws: `@aws-sdk/client-s3` 3.1187.0 -> 3.1189.0
+  - @computesdk/aws: `@aws-sdk/client-ssm` 3.1187.0 -> 3.1189.0
+  - @computesdk/boat: `@boatdev/sdk` ^1.16.1 -> ^1.16.2
+  - @computesdk/browserbase: `@browserbasehq/sdk` ^2.30.0 -> ^2.31.0
+  - @computesdk/browseruse: `browser-use-sdk` ^3.12.1 -> ^3.15.0
+  - @computesdk/codewire: `@codewire/sdk` ^0.2.0 -> ^0.2.1
+  - @computesdk/daytona: `@daytona/sdk` ^2.10.0 -> ^2.12.0
+  - @computesdk/gravixlayer: `gravixlayer` ^0.1.65 -> ^0.1.66
+  - @computesdk/groundbox: `@groundbox/sdk` ^0.6.8 -> ^0.6.20
+  - @computesdk/lightning: `@lightningai/sdk` ^2026.12.2 -> ^2026.12.10
+  - @computesdk/miosa: `@miosa/sdk` ^3.14.0 -> ^3.17.0
+  - @computesdk/railway: `railway` ^3.20.3 -> ^3.22.0
+  - @computesdk/runtime: `withruntime` ^1.6.0 -> ^1.14.3
+  - @computesdk/tangle: `@tangle-network/sandbox` 1.0.970 -> 1.0.1001
+
 ## 1.2.28
 
 ### Patch Changes

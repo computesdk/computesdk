@@ -92,7 +92,7 @@ try {
 | `snapshotId`                    | Start as a copy of a Runtime snapshot: files, memory and running processes.   |
 | `name`                          | The sandbox's name.                                                           |
 | `metadata`                      | Labels. Values that are not strings are stored as JSON.                       |
-| `timeout`                       | The sandbox's lease, rounded up to whole seconds.                             |
+| `timeout`                       | The sandbox's lease, rounded up to whole seconds. 30 minutes when not given.  |
 | `vcpus`, `memoryMiB`, `diskMiB` | Its size.                                                                     |
 | `envs`                          | Set on every command this provider runs in the sandbox.                       |
 | `signal`                        | Cancels the create.                                                           |
@@ -112,6 +112,15 @@ try {
 | `filesystem`    | ✅        | Native file calls: read, write, mkdir, readdir, exists, remove.                                    |
 | `snapshot`      | ✅        | `create`, `list` and `delete`. A snapshot keeps files, memory and running processes.               |
 | `template`      | ❌        | Build Runtime images with `runtime image build` or `withruntime`, then pass one as `templateId`.   |
+
+## Lifetime
+
+A sandbox created without a `timeout` is deleted after 30 minutes.
+`sandbox.extendLifetime(ms)` moves its current end (`deleteAt`) `ms` later,
+rounded up to whole seconds; renewals have no total cap. An end more than ten
+years out (the most Runtime takes) is taken off, so the sandbox is kept until
+deleted, as is a `timeout` that long at create. A sandbox with no end (created
+with `deleteAfterSeconds: 0`) is left as it is. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
 
 ## Commands
 

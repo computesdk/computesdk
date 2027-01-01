@@ -140,6 +140,10 @@ await sandbox.pause();
 await sandbox.resume();
 ```
 
+## Lifetime
+
+No limit: a sandbox runs, and bills, until it is destroyed.
+
 ## Limitations
 
 - Filesystem operations are `/workspace`-rooted. Paths outside `/workspace` are rejected.

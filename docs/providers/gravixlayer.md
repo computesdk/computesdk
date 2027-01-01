@@ -44,6 +44,8 @@ To call GravixLayer directly from your own code with your own credentials, use t
 
 `pause()`/`resume()` preserve memory and processes. Snapshot capabilities declare rootfs and memory preservation with the source kept. Restore with `snapshotId`; see [snapshot semantics and cleanup](../reference/compute.md#snapshot-capabilities).
 
+**Lifetime:** a runtime runs until destroyed unless created with `timeout`. `instance.extendLifetime(ms)` moves the deadline (`timeoutAt`) of a runtime that has a timeout `ms` later (whole seconds) and leaves a runtime without one alone. `getExpiresAt()` reads `timeoutAt` fresh, `null` when there is no deadline.
+
 ## Installation & Setup
 
 ```bash

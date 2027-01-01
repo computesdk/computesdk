@@ -3,7 +3,8 @@ import { NorthflankApiCallError } from '@northflank/js-client';
 export const PROVIDER = 'northflank' as const;
 export const DEFAULT_SERVICE_PREFIX = 'computesdk-';
 export const DEFAULT_DEPLOYMENT_PLAN = 'nf-compute-50';
-export const DEFAULT_TIMEOUT_MS = 120_000;
+/** Default budget for the first exec to retry while the container starts. */
+export const DEFAULT_READY_TIMEOUT_MS = 120_000;
 
 
 /**
@@ -48,7 +49,13 @@ export interface NorthflankConfig {
   runtime?: string;
   deploymentPlan?: string;
   ports?: NorthflankPortInput[];
+  /**
+   * Legacy container-start budget in milliseconds.
+   * @deprecated Use `readyTimeoutMs`. Northflank services have no lifetime field.
+   */
   timeout?: number;
+  /** Budget in ms for the first exec to retry while the container starts (default 120000). */
+  readyTimeoutMs?: number;
   /** Deploy from a Northflank build service instead of an external image */
   internalDeployment?: NorthflankInternalDeployment;
   /** Ephemeral storage per container in MB (e.g. 5120 for 5 GiB). Maps to `deployment.storage.ephemeralStorage.storageSize` in the Northflank API. */

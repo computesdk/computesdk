@@ -14,10 +14,12 @@ import type {
   ListVolumesOptions,
   PauseCapabilities,
   LifetimeCapabilities,
+  DeclaredCommandLimit,
+  DockerCapabilities,
   SnapshotCapabilities,
   Volume,
 } from '../../index';
-import type { SandboxPlan } from '../../router/types';
+import type { SandboxGroupOptions, SandboxGroupView, SandboxPlan } from '../../router/types';
 
 /**
  * Provider Instance - what provider implementations return
@@ -157,12 +159,27 @@ export interface ProviderInstanceManager<TInstance = any> {
   readonly pause?: PauseCapabilities;
   /** How long instances may live; absent on providers that haven't declared it. */
   readonly lifetime?: LifetimeCapabilities;
+  /** How long one foreground command can run; absent on providers that haven't declared it. */
+  readonly commandLimit?: DeclaredCommandLimit;
+  /** Present when overlapping `runCommand` calls on one instance run at the same time. */
+  readonly concurrentCommands?: true;
+  /** Present when create's `image` boots any public OCI image reference. */
+  readonly ociImages?: true;
+  /** Present when the provider supplies a running Docker daemon; see {@link DockerCapabilities}. */
+  readonly docker?: DockerCapabilities;
   /**
    * Dry-run a create with the same options: where it would place and what it
    * would cost, creating nothing. Present only on providers that support it
    * (the ComputeSDK platform router).
    */
   readonly plan?: (options?: CreateInstanceOptions) => Promise<SandboxPlan>;
+  /**
+   * Create `count` instances together, returned once they are ready (or the
+   * group gives up). Present only on the ComputeSDK platform router.
+   */
+  readonly createGroup?: (options: CreateInstanceOptions & SandboxGroupOptions) => Promise<{ group: SandboxGroupView; instances: ProviderInstance<TInstance>[] }>;
+  /** Release a group: every instance it started is destroyed. */
+  readonly releaseGroup?: (groupId: string) => Promise<SandboxGroupView>;
 }
 
 /** @deprecated Use {@link ProviderInstanceManager} instead. */
@@ -190,7 +207,10 @@ export interface ProviderSnapshotManager<TSnapshot = any> {
   list(options?: ListSnapshotsOptions): Promise<TSnapshot[]>;
   /** Delete a snapshot */
   delete(snapshotId: string): Promise<void>;
-  /** What snapshots keep; absent on providers that haven't declared it. */
+  /**
+   * What snapshots keep; absent on providers that haven't declared it. Present
+   * means `create({ snapshotId })` also boots a new instance from a snapshot.
+   */
   readonly capabilities?: SnapshotCapabilities;
   /** Resolve once a snapshot can be restored; present when `readiness` is `eventual`. */
   waitUntilReady?(snapshotId: string, options?: { timeoutMs?: number }): Promise<void>;
@@ -206,6 +226,9 @@ export interface Provider<TInstance = any, TTemplate = any, TSnapshot = any, TVo
   /** Unrelated legacy extensions remain allowed; runtime contract narrowing is required.
    * SDK-generated factories additionally return a required, typed InstanceSizeManager. */
   readonly sizes?: unknown;
+
+  /** Like `sizes`: SDK-generated factories return a typed InstanceGpuManager (`computesdk.instance-gpus.v1`). */
+  readonly gpus?: unknown;
 
   /** Instance management operations */
   readonly instances: ProviderInstanceManager<TInstance>;

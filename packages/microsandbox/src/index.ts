@@ -5,7 +5,6 @@ import {
   resolveVolumeRef,
   isUnifiedVolumeMounts,
   withVolumeSettle,
-  InstanceSizeError,
 } from '@computesdk/provider';
 import type {
   CreateInstanceOptions,
@@ -17,7 +16,6 @@ import type {
   ListVolumesOptions,
   ProcessRuntimeOptions,
   Provider,
-  SnapshotCapabilities,
   Volume,
   VolumeMount,
 } from '@computesdk/provider';
@@ -34,6 +32,20 @@ import {
   startMicrosandboxProcess,
   streamMicrosandboxCommand,
 } from './process';
+import {
+  microsandboxCloudPauseCapabilities,
+  microsandboxCloudSnapshotCapabilities,
+  microsandboxCommandLimit,
+  microsandboxLifetime,
+  microsandboxLocalPauseCapabilities,
+  microsandboxLocalSnapshotCapabilities,
+  microsandboxSizes,
+  microsandboxOciImages,
+} from './metadata';
+import type { MicrosandboxPort } from './metadata';
+
+export { microsandboxMetadata } from './metadata';
+export type { MicrosandboxPort } from './metadata';
 
 const PROVIDER = 'microsandbox' as const;
 const LABEL_MARKER = 'computesdk.sandbox';
@@ -48,8 +60,9 @@ const DEFAULT_TIMEOUT_MS = 900_000;
 const DEFAULT_NAME_PREFIX = 'csdk-';
 const DEFAULT_LIST_PAGE_SIZE = 100;
 
-/** The cloud relay closes the channel on a single fs write of ~1 MiB. */
-const FS_WRITE_CHUNK_BYTES = 256 * 1024;
+/** Single-shot `fs.write` stays fast for small files; larger payloads stream in 3 MiB chunks (matching `FS_CHUNK_SIZE`). */
+const FS_SINGLE_WRITE_MAX_BYTES = 256 * 1024;
+const FS_WRITE_CHUNK_BYTES = 3 * 1024 * 1024;
 
 const RUNTIME_IMAGES: Record<string, string> = {
   node: 'node:22-alpine',
@@ -59,15 +72,6 @@ const RUNTIME_IMAGES: Record<string, string> = {
 type MicrosandboxModule = typeof import('microsandbox');
 
 export type { Sandbox as MicrosandboxSandbox } from 'microsandbox';
-
-export interface MicrosandboxPort {
-  /** Host TCP port. Local backend only. */
-  host: number;
-  /** Guest TCP port. */
-  guest: number;
-  /** Optional local bind address. */
-  bind?: string;
-}
 
 export interface MicrosandboxConfig {
   /**
@@ -144,9 +148,37 @@ let sdkPromise: Promise<MicrosandboxModule> | undefined;
 
 /**
  * Track the configured timeout per Sandbox instance so `getInfo()` reports
- * the exact timeout even when local config inspection omits `idleTimeoutSecs`.
+ * the exact timeout even when local config inspection omits lifecycle fields.
  */
 const sandboxTimeouts = new WeakMap<Sandbox, number>();
+
+/**
+ * Cache volume `id -> NativeVolume` per Context so `volume.delete(id)` destroys
+ * the exact volume handle directly without risking name reuse or scanning `list()`.
+ */
+const volumesById = new WeakMap<Context, Map<string, NativeVolume>>();
+
+function rememberVolume(ctx: Context, volume: NativeVolume): void {
+  if (!volume.id) return;
+  let map = volumesById.get(ctx);
+  if (!map) {
+    map = new Map();
+    volumesById.set(ctx, map);
+  }
+  map.set(volume.id, volume);
+}
+
+function forgetVolume(ctx: Context, idOrName: string, matched?: NativeVolume): void {
+  const map = volumesById.get(ctx);
+  if (!map) return;
+  map.delete(idOrName);
+  if (matched?.id) map.delete(matched.id);
+  for (const [id, volume] of map) {
+    if (volume.name === idOrName || (matched?.name && volume.name === matched.name)) {
+      map.delete(id);
+    }
+  }
+}
 
 function loadSdk(): Promise<MicrosandboxModule> {
   sdkPromise ??= import('microsandbox');
@@ -261,6 +293,12 @@ function isUnsupported(error: unknown): boolean {
   );
 }
 
+function isRunningSourceRejected(error: unknown): boolean {
+  const code = errorCode(error);
+  if (code === 'snapshotSandboxRunning' || code === 'snapshotSourceRunning') return true;
+  return /snapshot_source_running|stop the sandbox before snapshotting/i.test(errorMessage(error));
+}
+
 function timeoutFor(config: MicrosandboxConfig, options?: CreateInstanceOptions): number {
   return options?.timeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS;
 }
@@ -364,9 +402,16 @@ function extractPorts(cfg: SandboxConfigInspection): PortEntryLike[] {
 function extractLifecycle(cfg: SandboxConfigInspection): {
   ephemeral?: boolean;
   idleTimeoutSecs?: number | null;
+  maxDurationSecs?: number | null;
 } {
   const lifecycle = (
-    cfg.spec as { lifecycle?: { ephemeral?: boolean; idleTimeoutSecs?: number | null } }
+    cfg.spec as {
+      lifecycle?: {
+        ephemeral?: boolean;
+        idleTimeoutSecs?: number | null;
+        maxDurationSecs?: number | null;
+      };
+    }
   ).lifecycle;
   return lifecycle ?? {};
 }
@@ -394,7 +439,7 @@ async function writeGuestFile(
   content: string,
 ): Promise<void> {
   const data = Buffer.from(content);
-  if (data.byteLength <= FS_WRITE_CHUNK_BYTES) {
+  if (data.byteLength <= FS_SINGLE_WRITE_MAX_BYTES) {
     await fs.write(path, data);
     return;
   }
@@ -547,55 +592,23 @@ function toVolumeInfo(volume: NativeVolume): Volume {
   };
 }
 
-const LOCAL_SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
-  scope: 'rootfs',
-  memory: true,
-  destroysSource: false,
-  source: 'kept',
-  fork: true,
-  readiness: 'immediate',
-};
-
-const CLOUD_SNAPSHOT_CAPABILITIES: SnapshotCapabilities = {
-  scope: 'rootfs',
-  memory: false,
-  destroysSource: false,
-  source: 'kept',
-  excludes: ['/tmp'],
-  readiness: 'immediate',
-  createOptions: { ephemeral: false },
-};
-
 function makeProvider(backend: 'local' | 'cloud') {
   return defineProvider<Sandbox, MicrosandboxInternalConfig, never, MicrosandboxSnapshot>({
     name: PROVIDER,
-    sizes: (_config, profile, options) => {
-      if ((options as { memoryMib?: unknown } | undefined)?.memoryMib !== undefined) {
-        throw new InstanceSizeError(
-          'conflict',
-          'cannot combine sizeClass with native microsandbox memoryMib',
-        );
-      }
-      if (options?.snapshotId !== undefined) {
-        return {
-          status: 'unsupported',
-          reason:
-            'A microsandbox snapshot restore keeps its captured shape; drop snapshotId to create a standard size.',
-        };
-      }
-      return {
-        status: 'supported',
-        nativeOptions: { cpus: profile.vcpus, memoryMiB: profile.memoryMiB },
-      };
-    },
+    sizes: microsandboxSizes,
     methods: {
       instances: {
+        lifetime: microsandboxLifetime,
+        // See metadata.ts: local is uncapped; cloud polls a detached command, limit unknown.
+        commandLimit: microsandboxCommandLimit(backend),
+        ociImages: microsandboxOciImages,
         create: async (config, options) => {
           options?.signal?.throwIfAborted();
           const ctx = await config._getContext();
           const name = options?.name ?? `${config.namePrefix ?? DEFAULT_NAME_PREFIX}${randomUUID()}`;
           const timeoutMs = timeoutFor(config, options);
-          const idleTimeoutSecs = Math.max(1, Math.ceil(timeoutMs / 1000));
+          const hasExplicitTimeout = options?.timeout !== undefined || config.timeout !== undefined;
+          const timeoutSecs = Math.max(1, Math.ceil(timeoutMs / 1000));
           const ports = normalizePorts(config, options);
           const attempt = randomUUID();
           const labels = {
@@ -612,8 +625,11 @@ function makeProvider(backend: 'local' | 'cloud') {
             let restore = ctx.sandboxes
               .restore(options.snapshotId)
               .name(name)
-              .idleTimeoutSeconds(idleTimeoutSecs)
+              .idleTimeoutSeconds(timeoutSecs)
               .labels(labels);
+            if (hasExplicitTimeout) {
+              restore = restore.maxDurationSeconds(timeoutSecs);
+            }
 
             try {
               const checkpoint = await ctx.checkpoints.get(options.snapshotId);
@@ -640,8 +656,11 @@ function makeProvider(backend: 'local' | 'cloud') {
               .memory(memoryFor(config, options))
               .detached(true)
               .ephemeral(options?.ephemeral ?? config.ephemeral ?? true)
-              .idleTimeoutSeconds(idleTimeoutSecs)
+              .idleTimeoutSeconds(timeoutSecs)
               .labels(labels);
+            if (hasExplicitTimeout) {
+              builder = builder.maxDurationSeconds(timeoutSecs);
+            }
 
             const rootDiskMib = rootDiskFor(config, options);
             if (rootDiskMib !== undefined) builder = builder.rootDisk(rootDiskMib);
@@ -723,13 +742,14 @@ function makeProvider(backend: 'local' | 'cloud') {
           const backendKind = backendLabel(sandbox);
           try {
             const [info, cfg] = await Promise.all([sandbox.info(), sandbox.config()]);
-            const idleSecs = extractLifecycle(cfg).idleTimeoutSecs;
+            const lifecycle = extractLifecycle(cfg);
+            const reportedSecs = lifecycle.maxDurationSecs ?? lifecycle.idleTimeoutSecs;
             return {
               id: info.name,
               provider: PROVIDER,
               status: mapStatus(info.status),
               createdAt: info.createdAt ? new Date(info.createdAt) : new Date(),
-              timeout: idleSecs != null ? idleSecs * 1000 : fallbackTimeout,
+              timeout: reportedSecs != null ? reportedSecs * 1000 : fallbackTimeout,
               metadata: {
                 ...decodeMetadata(cfg.spec.labels),
                 backend: backendKind,
@@ -771,8 +791,8 @@ function makeProvider(backend: 'local' | 'cloud') {
 
         getInstance: (sandbox) => sandbox,
 
-        // Resident VM suspend is local-only; omit pause/resume on cloud so
-        // provider capability checks accurately report unsupported.
+        // Local freezes VM RAM in place; cloud pauses persistent (`ephemeral: false`)
+        // sandboxes by stopping the VM while preserving its root disk.
         ...(backend === 'local'
           ? {
               pause: async (sandbox: Sandbox) => {
@@ -781,19 +801,40 @@ function makeProvider(backend: 'local' | 'cloud') {
               resume: async (sandbox: Sandbox) => {
                 await sandbox.resume();
               },
-              pauseCapabilities: { memory: true } as const,
+              pauseCapabilities: microsandboxLocalPauseCapabilities,
             }
-          : {}),
+          : {
+              pause: async (sandbox: Sandbox) => {
+                const cfg = await sandbox.config();
+                if (extractLifecycle(cfg).ephemeral) {
+                  throw new Error(
+                    `Microsandbox cloud pause requires a persistent sandbox because stopping an ephemeral sandbox removes it. ` +
+                      `Create ${sandbox.name} with ephemeral: false to pause and resume it.`,
+                  );
+                }
+                await retry(() => sandbox.stopWithTimeout(10_000));
+                await sandbox.waitUntilStopped();
+              },
+              resume: async (sandbox: Sandbox) => {
+                await sandbox.ensureRunning();
+              },
+              pauseCapabilities: microsandboxCloudPauseCapabilities,
+            }),
 
         filesystem: {
           readFile: async (sandbox, path) => readGuestFileStreamed(sandbox.fs(), path),
           writeFile: async (sandbox, path, content) => {
             const fs = sandbox.fs();
-            const parent = posixPath.dirname(path);
-            if (parent !== '.' && parent !== '/' && !(await fs.exists(parent))) {
+            try {
+              await writeGuestFile(fs, path, content);
+            } catch (error) {
+              const parent = posixPath.dirname(path);
+              if (!isFileNotFound(error) || parent === '.' || parent === '/') {
+                throw error;
+              }
               await fs.mkdir(parent);
+              await writeGuestFile(fs, path, content);
             }
-            await writeGuestFile(fs, path, content);
           },
           mkdir: async (sandbox, path) => sandbox.fs().mkdir(path),
           readdir: async (sandbox, path): Promise<FileEntry[]> => {
@@ -809,23 +850,25 @@ function makeProvider(backend: 'local' | 'cloud') {
           remove: async (sandbox, path) => {
             const fs = sandbox.fs();
             try {
-              const stat = await fs.stat(path);
-              if (stat.kind === 'directory') await fs.removeDir(path);
-              else await fs.remove(path);
+              await fs.remove(path);
             } catch (error) {
-              if (!isFileNotFound(error)) throw error;
+              if (isFileNotFound(error)) return;
+              const stat = await fs.stat(path).catch(() => null);
+              if (stat?.kind !== 'directory') throw error;
+              try {
+                await fs.removeDir(path);
+              } catch (dirError) {
+                if (!isFileNotFound(dirError)) throw dirError;
+              }
             }
           },
         },
       },
 
       snapshot: {
-        // Local supports live full-scope (memory + rootfs) checkpoints with CoW
-        // multi-restore (`fork: true`) while keeping the source running. Cloud
-        // captures disk-only snapshots by stopping and restarting a persistent
-        // source (`ephemeral: false`).
+        // Local: live full-memory forks. Cloud: live disk-only snapshots (metadata.ts).
         capabilities:
-          backend === 'local' ? LOCAL_SNAPSHOT_CAPABILITIES : CLOUD_SNAPSHOT_CAPABILITIES,
+          backend === 'local' ? microsandboxLocalSnapshotCapabilities : microsandboxCloudSnapshotCapabilities,
 
         create: async (config, instanceId, options?: CreateSnapshotOptions) => {
           const ctx = await config._getContext();
@@ -848,11 +891,21 @@ function makeProvider(backend: 'local' | 'cloud') {
             return builder.create();
           };
 
+          // Cloud advertises `memory: false` and treats `options.scope` as a
+          // hint (matching other disk-only ComputeSDK providers): capture live
+          // disk without failing on `scope: 'full'`.
           if (ctx.kind === 'remote') {
-            if (options?.scope === 'full') {
-              throw new Error(
-                `Microsandbox cloud does not support live full-memory snapshots. Use scope: 'disk' or backend: 'local'.`,
-              );
+            if (wasRunning) {
+              try {
+                const checkpoint = await buildCheckpoint(false);
+                return toSnapshotInfo(
+                  checkpoint,
+                  instanceId,
+                  Object.fromEntries(await checkpoint.labels()),
+                );
+              } catch (liveError) {
+                if (!isRunningSourceRejected(liveError)) throw liveError;
+              }
             }
           } else if (wasRunning && options?.scope !== 'disk') {
             try {
@@ -865,12 +918,16 @@ function makeProvider(backend: 'local' | 'cloud') {
             }
           }
 
-          // Disk-only capture requires a stopped sandbox; stopping an ephemeral one removes it.
+          // Stopped disk-only fallback; stopping an ephemeral sandbox removes it,
+          // and stopped ephemeral cloud sandboxes cannot be snapshotted.
           const cfg = await sandbox.config();
-          if (wasRunning && extractLifecycle(cfg).ephemeral) {
+          if (extractLifecycle(cfg).ephemeral && (wasRunning || ctx.kind === 'remote')) {
             throw new Error(
-              `Microsandbox sandbox ${instanceId} is ephemeral and would be removed by the stop a snapshot requires. ` +
-                `Create it with ephemeral: false to snapshot it.`,
+              wasRunning
+                ? `Microsandbox sandbox ${instanceId} is ephemeral and would be removed by the stop a snapshot requires. ` +
+                    `Create it with ephemeral: false to snapshot it.`
+                : `Microsandbox cloud snapshots of stopped sandboxes require a persistent sandbox. ` +
+                    `Create ${instanceId} with ephemeral: false, or snapshot it while running.`,
             );
           }
 
@@ -964,30 +1021,70 @@ function makeProvider(backend: 'local' | 'cloud') {
               if (value !== undefined) builder = builder.label(key, String(value));
             }
           }
-          return toVolumeInfo(await builder.create());
+          const created = await builder.create();
+          rememberVolume(ctx, created);
+          return toVolumeInfo(created);
         },
-        get: async (config, name: string) => {
+        get: async (config, idOrName: string) => {
           const ctx = await config._getContext();
           try {
-            return toVolumeInfo(await ctx.volumes.get(name));
+            const volume = await ctx.volumes.get(idOrName);
+            rememberVolume(ctx, volume);
+            return toVolumeInfo(volume);
           } catch (error) {
-            if (hasErrorCode(error, 'volumeNotFound')) return null;
-            throw error;
+            if (!hasErrorCode(error, 'volumeNotFound')) throw error;
           }
+          const listed = await ctx.volumes.list();
+          for (const volume of listed) rememberVolume(ctx, volume);
+          const matched = listed.find((v) => v.id === idOrName || v.name === idOrName);
+          return matched ? toVolumeInfo(matched) : null;
         },
         list: async (config, options?: ListVolumesOptions) => {
           const ctx = await config._getContext();
-          const mapped = (await ctx.volumes.list()).map(toVolumeInfo);
+          const listed = await ctx.volumes.list();
+          for (const volume of listed) rememberVolume(ctx, volume);
+          const mapped = listed.map(toVolumeInfo);
           return options?.limit !== undefined && options.limit >= 0
             ? mapped.slice(0, options.limit)
             : mapped;
         },
-        delete: async (config, name: string) => {
+        delete: async (config, idOrName: string) => {
           const ctx = await config._getContext();
+          const cached = volumesById.get(ctx)?.get(idOrName);
+          if (cached) {
+            try {
+              await withVolumeSettle(() =>
+                typeof cached.destroy === 'function'
+                  ? cached.destroy()
+                  : ctx.volumes.remove(cached.name),
+              );
+            } catch (error) {
+              if (!hasErrorCode(error, 'volumeNotFound')) throw error;
+            } finally {
+              forgetVolume(ctx, idOrName, cached);
+            }
+            return;
+          }
           try {
-            await withVolumeSettle(() => ctx.volumes.remove(name));
+            await withVolumeSettle(() => ctx.volumes.remove(idOrName));
+            forgetVolume(ctx, idOrName);
+            return;
           } catch (error) {
             if (!hasErrorCode(error, 'volumeNotFound')) throw error;
+          }
+          const listed = await ctx.volumes.list();
+          const matched = listed.find((v) => v.id === idOrName || v.name === idOrName);
+          if (!matched) return;
+          try {
+            await withVolumeSettle(() =>
+              typeof matched.destroy === 'function'
+                ? matched.destroy()
+                : ctx.volumes.remove(matched.name),
+            );
+          } catch (error) {
+            if (!hasErrorCode(error, 'volumeNotFound')) throw error;
+          } finally {
+            forgetVolume(ctx, idOrName, matched);
           }
         },
       },

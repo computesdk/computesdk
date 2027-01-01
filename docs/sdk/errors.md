@@ -8,6 +8,8 @@ The package exports `PlatformApiError` for API failures and `PlatformClientError
 
 `PlatformApiError` exposes `status`, `code`, `details` and `retryable`. The code comes from response details, a top-level code, or the HTTP status. Inspect `details` for placement attempts and other diagnostic context.
 
+A failed create, command, pause or resume also carries `timing`: whose time the request spent before it failed, as on a [command result](../guides/commands.md#where-the-time-went). A request that waited 20 seconds for a box that never came up shows it as the provider's `boot`. A 401 or 403 carries none.
+
 ## Limits
 
 - File reads and writes through `filesystem` are limited to approximately 4 MB of UTF-8 data per call.

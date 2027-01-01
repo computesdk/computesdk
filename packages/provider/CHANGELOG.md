@@ -1,5 +1,172 @@
 # @computesdk/provider
 
+## 2.1.56
+
+### Patch Changes
+
+- Updated dependencies [24ff1e6]
+  - computesdk@4.2.9
+
+## 2.1.55
+
+### Patch Changes
+
+- 2244ef3: Add three instance declarations to `defineProvider`, exposed on `provider.sandbox`: `concurrentCommands: true` (overlapping `runCommand` calls run at the same time), `ociImages: true` (create's `image` boots any public OCI image) and `docker` (`DockerCapabilities`: the create options that boot an instance with a running Docker daemon). Declaring none means the provider lacks it. The conformance suite checks each declared one live: two overlapping commands start together, `alpine:3.20` boots through `image`, and the declared Docker create runs a container.
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+  - computesdk@4.2.8
+
+## 2.1.54
+
+### Patch Changes
+
+- Updated dependencies [b78ab4f]
+  - computesdk@4.2.7
+
+## 2.1.53
+
+### Patch Changes
+
+- Updated dependencies [93b483c]
+  - computesdk@4.2.6
+
+## 2.1.52
+
+### Patch Changes
+
+- 2986d38: Platform sandboxes no longer fail silently in benchmarks:
+
+  - A command killed at its `timeout` has `timedOut: true` on its result. It still exits 124, but a command that exits 124 on its own no longer looks the same. The shell and streamed-process helpers that adapters share set it too. A platform command with a timeout over 790 s that is killed at it now exits 124 as well, instead of 128.
+  - A result whose output was cut to its last 1 MiB has `truncated: true` and the full `stdoutBytes`/`stderrBytes`, and the SDK logs a warning.
+  - `instances.list()` includes paused sandboxes, which are still billed for storage. `getInfo()` reports a paused sandbox as `stopped` (it used to say `running`), with `metadata.platformStatus: 'paused'` and `metadata.pausedAt`. Metadata also carries the `region` and the `requestedImage`.
+
+- Updated dependencies [2986d38]
+  - computesdk@4.2.5
+
+## 2.1.51
+
+### Patch Changes
+
+- ebfa1a0: Add the standard `os` create option (`linux` or `macos`) and the `provider.os` declaration. Adapters boot Linux unless they declare otherwise; Tuist declares Linux and macOS (`os: 'macos'` sets `platform: 'darwin'`) and Offstage declares macOS only. The OS is resolved before the size, `compute` skips providers that cannot boot it, and the hosted platform forwards it. Tuist and Offstage gain `./metadata` entry points; Tuist now declares `getExpiresAt` and its command limit, without which it could not be constructed. The CLI takes `--os` on `create`, `run` and `route`, and `sandboxes settings set --os` sets the org's Sandboxes OS rule (what a create that names no OS boots), which `sandboxes settings` shows.
+- Updated dependencies [ebfa1a0]
+  - computesdk@4.2.4
+
+## 2.1.50
+
+### Patch Changes
+
+- 67caf06: GPU sizes now cover every GPU memory amount in the model table: `gpu-32`, `gpu-40`, `gpu-96`, `gpu-192` and `gpu-288` join the existing sizes, so a size picks the RTX 5090, A100 40 GB, RTX PRO 6000 or B300 instead of skipping to a bigger card. Modal refuses `gpuClass` with `runtime: 'vm'` before create, since VM Sandboxes are CPU-only. A GPU patch no longer reports a conflict for the same nested value written with its keys in another order.
+- Updated dependencies [67caf06]
+  - computesdk@4.2.3
+
+## 2.1.49
+
+### Patch Changes
+
+- 93c4a41: Add standard GPU requests: `gpuClass` takes a GPU size (`gpu-16` to `gpu-180`, the least GPU memory per GPU) or exact models, a count of 1, 2, 4 or 8, and `spot` (off by default). Adapters declare their GPUs with a `gpus` resolver (`provider.gpus.list()` / `resolve()`), and a create records what it booted as `instance.gpuPlacement`. Modal declares its GPU Sandboxes (all preemptible, so spot-only); Daytona v0 declares on-demand and spot GPUs.
+- Updated dependencies [93c4a41]
+  - computesdk@4.2.2
+
+## 2.1.48
+
+### Patch Changes
+
+- Updated dependencies [24f2d0e]
+  - computesdk@4.2.1
+
+## 2.1.47
+
+### Patch Changes
+
+- Updated dependencies [1d795be]
+  - computesdk@4.2.0
+
+## 2.1.46
+
+### Patch Changes
+
+- c742c3c: `extendLifetime(ms)` now moves an instance's deadline `ms` later on every adapter: a sandbox due at 3pm, extended by 1h, is due at 4pm. Before, some adapters set the deadline to now + ms (which could shorten it) and others only lengthened it to now + ms.
+
+  - New `instance.getExpiresAt()`: the current deadline, read fresh from the provider (`null` when there is none). Every adapter with `extendLifetime` has it, and the factory refuses one without it, so a caller can bring a deadline to a target by extending `target - getExpiresAt()`.
+  - Adapters read the current deadline fresh at extend time and never add a deadline to a sandbox that has none. beam, isorun, run-cloud and sandbox0 can't report or move their deadline by an amount, so they no longer offer `extendLifetime`.
+  - The platform provider adds to the sandbox's current timeout, so paused time no longer inflates an extension, and gains `pause()`/`resume()` and the `requirePause` create option.
+  - Adapters with plan-dependent limits take an optional `lifetimePlan` config; with it, `minLifetimeMs` is checked against that plan's limit instead of the lowest one. New core helpers `lifetimeForPlan` and `extendFromNowMs`.
+  - CLI: `sandboxes extend --for` adds to the timeout; `--timeout-ms` is validated (and accepts `2h`) and must cover `--min-lifetime`.
+  - Removed unused `extensionBasis`, the never-thrown `exceeds` error code and `lifetimeCeilingMs`.
+
+- Updated dependencies [c742c3c]
+  - computesdk@4.1.40
+
+## 2.1.45
+
+### Patch Changes
+
+- 8f589e5: Lifetime metadata is information only. `lifetime.maxMs` is the provider's known maximum timeout: the longest time a sandbox can run before the provider ends it. For plan-dependent limits, `maxMs` is the lowest plan, and every plan is listed in `maxMsByPlan`. `unbounded` means the provider documents no maximum timeout. `unknown` means no maximum is documented. Idle stops, spend caps, credit pools, and spot interruption are not part of this value.
+
+  The SDK no longer refuses or shortens a timeout or extension because of its length. Adapters send the requested value to the provider, which accepts or rejects it. Core checks only invalid or non-positive values and an explicit `minLifetimeMs`. The adapters that clamped or refused long timeouts now pass them through. The idle-timer and default-timeout overrides are removed from Daytona and E2B. Heaven is `unknown`, because the service shuts down on December 24, 2026. Instabox declares the Free plan's 2-hour maximum run.
+
+- 70490b6: Declare how long one foreground command can run on each sandbox provider (`sandbox.commandLimit` / `instances.commandLimit`), alongside the lifetime declaration.
+
+  - New `DeclaredCommandLimit` type: `maxMs` when a vendor limit, SDK or HTTP timeout, or adapter constant caps a command even with a longer `timeout`; `unbounded` when the vendor states no limit or the adapter is self-hosted; `routed` for the platform provider; otherwise `unknown`. `defaultMs` records where an untimed command is stopped.
+  - Declaration only: no adapter changes how commands run. Each value cites its source next to the declaration, and the offline conformance suite checks every adapter declares exactly one kind.
+  - `docs/reference/sandbox-lifetimes.md` gains a "One command" column.
+
+- ff04748: Declare each sandbox provider's lifetime so the router can place minimum-lifetime requests ("needs 72h") only where they fit.
+
+  - Every adapter declares `lifetime`: `maxMs` when the vendor documents a hard maximum, `unbounded` when the vendor states a sandbox runs until deleted (or it is self-hosted), otherwise `unknown`. Unknown providers never satisfy `minLifetimeMs`.
+  - Core checks `timeout`, `minLifetimeMs` and `extendLifetime(ms)` against the declaration before calling the adapter (`InstanceLifetimeError`). New `minLifetimeMs` create option; `lifetime.routed` for the platform provider. Adds `lifetimeSeconds` / `lifetimeMinutes` helpers and offline conformance tests for the declaration.
+  - Adapters map `timeout` to the vendor's absolute lifetime field on every create path, and expose real `extendLifetime` and pause/resume where the vendor has them.
+  - `timeout` means the sandbox lifetime on every adapter. Adapters that used it as an idle timer or operation deadline now take those under their own config fields (Pethost `idleTimeout`, OpenComputer `idleTimeout`, Quilt `operationTimeoutMs`, Buddy `idleTimeout`, with `timeout` kept as a deprecated alias).
+  - `getInfo().timeout` reports the configured lifetime, or 0, instead of made-up constants.
+  - `docs/reference/sandbox-lifetimes.md` is generated by `pnpm lifetimes:table`.
+
+- Updated dependencies [8f589e5]
+- Updated dependencies [70490b6]
+- Updated dependencies [ff04748]
+  - computesdk@4.1.39
+
+## 2.1.44
+
+### Patch Changes
+
+- Updated dependencies [34e2008]
+  - computesdk@4.1.38
+
+## 2.1.43
+
+### Patch Changes
+
+- Updated dependencies [4d95bcb]
+  - @computesdk/cmd@0.4.3
+  - computesdk@4.1.37
+  - daemond@0.1.12
+
+## 2.1.42
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - daemond@0.1.12
+
+## 2.1.41
+
+### Patch Changes
+
+- 6bbe60d: `LifetimeCapabilities` gains `unbounded: true` for a provider that never ends an instance on its own. A missing `maxMs` alone now means the limit is unknown, not unlimited. `maxMs` is the longest an instance can stay running, extensions included; an idle timer or an expiry that pauses the instance doesn't count. A provider that declares both `maxMs` and `unbounded` fails when it is defined. The `extendLifetime` docs now say that the deadline becomes `ms` from now, and that a vendor that can only add time adds what that takes.
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - daemond@0.1.12
+
+## 2.1.40
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - daemond@0.1.12
+
 ## 2.1.39
 
 ### Patch Changes

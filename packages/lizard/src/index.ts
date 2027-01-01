@@ -1,7 +1,8 @@
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
 import { LizardError, NotFoundError, Sandbox } from '@lizard-build/sdk';
 import type { ConnectionOpts, SandboxInfo, SandboxOpts, SandboxSnapshot } from '@lizard-build/sdk';
-import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import type { CommandResult, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, extendFromNowMs, lifetimeForPlan } from '@computesdk/provider';
+import type { CommandResult, DeclaredCommandLimit, InstanceInfo, RunCommandOptions } from '@computesdk/provider';
 
 export interface LizardConfig {
   /** API key, or LIZARD_API_KEY. Prefer a key scoped to this project. */
@@ -12,11 +13,17 @@ export interface LizardConfig {
   apiUrl?: string;
   /** Built-in template. Defaults to interpreter (Python and Node.js). */
   template?: string;
-  /** Sandbox lifetime in milliseconds; 0 disables the deadline. */
+  /**
+   * Default sandbox lifetime in milliseconds when a create passes no `timeout`
+   * (default 300000). Longer than Lizard's largest deadline (2147483647 ms),
+   * or 0, means no deadline.
+   */
   timeout?: number;
   /** Machine size. Defaults to the service's medium size. */
   size?: SandboxOpts['size'];
   region?: string;
+  /** Your Lizard plan, so the declared maximum lifetime is that plan's (default: the trial's hour). */
+  lifetimePlan?: 'trial' | 'paid';
 }
 
 function connection(config: LizardConfig): ConnectionOpts {
@@ -33,12 +40,39 @@ function projectId(config: LizardConfig): string {
   return value;
 }
 
+/**
+ * Lizard's lifetime (@lizard-build/sdk README "Current command and lifetime limits"):
+ * the SDK defaults to five minutes; `timeoutMs: 0` at create disables expiry
+ * (the raw API's default is no expiration), so a sandbox can run until deleted.
+ * A positive deadline is 1000 through 2147483647 ms and `setTimeout` moves it
+ * from now. Commands don't reset it; it is not an idle timer.
+ */
+const DEFAULT_LIFETIME_MS = 300000;
+/** Largest deadline Lizard accepts, per create or setTimeout call. */
+const MAX_TIMEOUT_MS = 2147483647;
+/** Smallest positive deadline Lizard accepts. */
+const MIN_TIMEOUT_MS = 1000;
+/** Longest lifetime on the Pro trial (docs/sandboxes.md, `timeoutMs`). */
+const TRIAL_MAX_LIFETIME_MS = 3_600_000;
+const lizardLifetime = { maxMs: TRIAL_MAX_LIFETIME_MS, defaultMs: DEFAULT_LIFETIME_MS, maxMsByPlan: { trial: TRIAL_MAX_LIFETIME_MS, paid: MAX_TIMEOUT_MS } };
+
+/** ms → Lizard's create `timeoutMs`: rounded up, at least 1 s; beyond the largest deadline, none (0). */
 function lifetime(value: number): number {
-  if (!Number.isInteger(value) || (value !== 0 && (value < 1000 || value > 2147483647))) {
-    throw new Error('Sandbox timeout must be 0 or an integer from 1000 through 2147483647 milliseconds.');
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error('Sandbox timeout must be a positive number of milliseconds (or 0 for no deadline).');
   }
-  return value;
+  if (value === 0 || value > MAX_TIMEOUT_MS) return 0;
+  return Math.max(MIN_TIMEOUT_MS, Math.ceil(value));
 }
+
+/**
+ * One foreground command: Lizard limits command timeouts to 1-600 s (@lizard-build/sdk 0.1.60
+ * README "Current command and lifetime limits"; `runCommand` here refuses more). Without
+ * callbacks `Process.exec` is one buffered POST answered when the command ends, so Node's fetch
+ * gives up after 300 s waiting for the response headers. With no `timeout` the SDK aborts the
+ * request at 60 s (`AbortSignal.timeout(opts?.timeoutMs ?? 6e4)` in `Process.exec`).
+ */
+export const lizardCommandLimit: DeclaredCommandLimit = { maxMs: 300_000, defaultMs: 60_000 };
 
 function size(value: unknown): SandboxOpts['size'] {
   if (value === undefined) return undefined;
@@ -138,14 +172,26 @@ function snapshotInfo(snapshot: SandboxSnapshot) {
   };
 }
 
-const createLizard = defineProvider<Sandbox, LizardConfig>({
+/**
+ * The sandbox's deadline, `endAt` (SDK index.d.ts `SandboxInfo`), read fresh, as epoch ms. A sandbox
+ * created without one (`timeoutMs: 0`) reports an empty `endAt`: null.
+ */
+async function endAtOf(sandbox: Sandbox): Promise<number | null> {
+  const { endAt } = await sandbox.getInfo();
+  if (!endAt) return null;
+  const ms = Date.parse(endAt);
+  if (!Number.isFinite(ms)) throw new Error(`Lizard answered an unreadable endAt for sandbox ${sandbox.sandboxId}: ${endAt}`);
+  return ms;
+}
+
+const createLizard = (config: LizardConfig) => defineProvider<Sandbox, LizardConfig>({
   name: 'lizard',
   methods: {
     instances: {
       create: async (config, options = {}) => {
         const auth = connection(config);
         const project = projectId(config);
-        const timeoutMs = lifetime(options.timeout ?? config.timeout ?? 300000);
+        const timeoutMs = lifetime(options.timeout ?? config.timeout ?? DEFAULT_LIFETIME_MS);
         const template = options.templateId ?? config.template ?? 'interpreter';
         const sandbox = await Sandbox.create(template, {
           ...auth,
@@ -207,6 +253,39 @@ const createLizard = defineProvider<Sandbox, LizardConfig>({
         return (await sandbox.exposePort(port)).url;
       },
       getInstance: sandbox => sandbox,
+      // Create `timeoutMs: 0` means no deadline on paid plans (SDK README "Current
+      // command and lifetime limits"), but on the Pro trial `timeoutMs` is "at most
+      // 3,600,000 (1 hour): `0` gets 1 hour, longer fails with 403
+      // TRIAL_SANDBOX_LIFETIME" (https://github.com/lizard-build/lizard-sdk/blob/main/docs/sandboxes.md,
+      // create options). Without `lifetimePlan`, maxMs is the trial's hour;
+      // a paid plan takes any deadline up to MAX_TIMEOUT_MS, and a longer create
+      // timeout is sent as 0 (no deadline). The idle pause (`idleTimeoutMs`) is off by default and
+      // never sent. This adapter applies the SDK's five-minute default when no timeout is given.
+      lifetime: lifetimeForPlan('lizard', lizardLifetime, config.lifetimePlan),
+      commandLimit: lizardCommandLimit,
+      getExpiresAt: async (sandbox) => {
+        const endAt = await endAtOf(sandbox);
+        return endAt === null ? null : new Date(endAt);
+      },
+      extendLifetime: async (sandbox, ms) => {
+        // A sandbox made without a deadline has none; setTimeout would give it one.
+        const endAt = await endAtOf(sandbox);
+        if (endAt === null) return;
+        // setTimeout is "New timeout in milliseconds measured from now" (SDK index.d.ts), so it gets the
+        // time left until `endAt` plus `ms`. It takes 1000 through 2147483647 ms; a longer request is
+        // sent as-is for Lizard to accept or reject.
+        await sandbox.setTimeout(Math.max(Math.ceil(extendFromNowMs(endAt, ms)), MIN_TIMEOUT_MS));
+      },
+      // Pause keeps memory and running processes (SDK `Sandbox.pause` doc).
+      pause: async (sandbox) => {
+        await sandbox.pause();
+        await sandbox.waitForStatus('paused');
+      },
+      resume: async (sandbox) => {
+        await sandbox.resume();
+        await sandbox.waitForStatus('running');
+      },
+      pauseCapabilities: { memory: true },
       filesystem: {
         readFile: (sandbox, path) => sandbox.fs.read(path),
         writeFile: (sandbox, path, content) => sandbox.fs.write(path, content),
@@ -245,6 +324,6 @@ const createLizard = defineProvider<Sandbox, LizardConfig>({
   },
 });
 
-export const lizard = (config: LizardConfig = {}) => createLizard(config);
+export const lizard = (config: LizardConfig & ProcessRuntimeOptions = {}) => createLizard(config)(config);
 
 export type { Sandbox as LizardSandbox } from '@lizard-build/sdk';

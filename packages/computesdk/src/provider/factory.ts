@@ -31,6 +31,9 @@ import type {
   SnapshotCapabilities,
   PauseCapabilities,
   LifetimeCapabilities,
+  DeclaredLifetime,
+  DeclaredCommandLimit,
+  DockerCapabilities,
   CreateVolumeOptions,
   ListVolumesOptions,
   ProcessRuntimeOptions,
@@ -51,8 +54,13 @@ import { ShellFileSystem } from './shell-filesystem';
 import { InstanceSizeError, hasInstanceSizeRequest, validateInstanceSizeOptions, type InstanceSizeManager, type InstanceSizeMetadata } from '../sizes';
 import { applyInstanceSizePatch, createInstanceSizeManager, type InstanceSizeResolver } from './sizes.js';
 import { getRegionRequest, resolveRegionRequest, type RegionManager, type RegionPlacement } from '../regions';
+import { resolveLifetimeOptions, validateExtendMs } from '../lifetime';
 import { applyRegionPatch, createRegionManager, type RegionResolver } from './regions.js';
-import type { SandboxPlan } from '../router/types.js';
+import { InstanceGpuError, getGpuRequest, type InstanceGpuManager, type InstanceGpuMetadata } from '../gpus';
+import { applyGpuPatch, createInstanceGpuManager, type InstanceGpuResolver } from './gpus.js';
+import { InstanceOsError, getInstanceOs, type InstanceOsManager } from '../os';
+import { applyOsPatch, createOsManager, type InstanceOsResolver } from './os.js';
+import type { SandboxGroupOptions, SandboxGroupView, SandboxPlan } from '../router/types.js';
 
 type DaemonStreamState = {
   token: string;
@@ -310,6 +318,17 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
    * the ComputeSDK platform router implements it.
    */
   plan?: (config: TConfig, options?: CreateInstanceOptions) => Promise<SandboxPlan>;
+  /**
+   * Optional: create `count` instances together and return once they are
+   * ready (or the group gives up). Only the ComputeSDK platform router
+   * implements it (`POST /api/v1/sandboxes/groups`).
+   */
+  createGroup?: (config: TConfig, options: CreateInstanceOptions & SandboxGroupOptions) => Promise<{
+    group: SandboxGroupView;
+    instances: InstanceLifecycleResult<TInstance>[];
+  }>;
+  /** Releases a group: every instance it started is destroyed. */
+  releaseGroup?: (config: TConfig, groupId: string) => Promise<SandboxGroupView>;
 
   // Instance operations
   runCommand: (instance: TInstance, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
@@ -363,13 +382,65 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   resume?: (instance: TInstance) => Promise<TInstance | void>;
   pauseCapabilities?: PauseCapabilities;
 
-  /** How long instances may live. `extendable` is derived from `extendLifetime`. */
-  lifetime?: Omit<LifetimeCapabilities, 'extendable'>;
-  /** Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`. */
+  /**
+   * The configured running interval: `maxMs`, `unbounded`, or `unknown`.
+   * `extendable` is derived
+   * from `extendLifetime`. An undeclared or unknown limit never qualifies for
+   * `minLifetimeMs`.
+   */
+  lifetime?: DeclaredLifetime;
+  /** How long one foreground command can run (`maxMs`, `unbounded`, `unknown`); a declaration only. */
+  commandLimit?: DeclaredCommandLimit;
+  /**
+   * Set when overlapping `runCommand` calls on one instance run at the same
+   * time: each call is its own exec on the provider, so a second starts while
+   * the first is still running and neither fails for it. Leave unset when the
+   * provider runs one command at a time or rejects an overlapping call, and
+   * until two overlapping commands have been seen to run together: unset tells
+   * callers to run commands one after another. A declaration only, exposed as
+   * `provider.sandbox.concurrentCommands`.
+   */
+  concurrentCommands?: true;
+  /**
+   * Set when create's `image` boots any public OCI image reference
+   * (`node:24-bookworm`, `ghcr.io/org/app:tag`, a digest pin) as the
+   * instance's root filesystem, not only an image or template registered with
+   * the provider first. A declaration only, exposed as
+   * `provider.sandbox.ociImages`.
+   */
+  ociImages?: true;
+  /**
+   * Set when the provider itself supplies a running Docker daemon: a create
+   * with `docker.createOptions` boots an instance whose daemon runs
+   * containers, with nothing to install. A VM that merely allows installing
+   * dockerd declares nothing. A declaration only, exposed as
+   * `provider.sandbox.docker`.
+   */
+  docker?: DockerCapabilities;
+  /**
+   * Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`.
+   * Moves the instance's current deadline `ms` later (passed to the provider as
+   * is); never shortens it, and leaves an instance without a deadline as it is.
+   * Requires `getExpiresAt`.
+   */
   extendLifetime?: (instance: TInstance, ms: number) => Promise<void>;
+  /**
+   * The instance's current deadline, read fresh from the vendor: `null` when it
+   * has none. Exposed as `instance.getExpiresAt()`; required with
+   * `extendLifetime`, so a caller can compute how far to extend.
+   */
+  getExpiresAt?: (instance: TInstance) => Promise<Date | null>;
 
   // Optional provider-specific typed getInstance method
   getInstance?: (instance: TInstance) => TInstance;
+
+  /**
+   * Optional: whether an egress router was ever requested for this instance,
+   * for providers that record it (the platform's `sandbox.egress`). `false`
+   * lets `getById` skip probing the instance for the router's pointer file;
+   * `undefined`, or no method, means unknown, so it probes.
+   */
+  egressRequested?: (instance: TInstance) => boolean | undefined;
 
   // Optional filesystem methods
   filesystem?: {
@@ -401,7 +472,10 @@ export interface SnapshotMethods<TSnapshot = any, TConfig = any> {
   create: (config: TConfig, instanceId: string, options?: CreateSnapshotOptions) => Promise<TSnapshot>;
   list: (config: TConfig, options?: ListSnapshotsOptions) => Promise<TSnapshot[]>;
   delete: (config: TConfig, snapshotId: string) => Promise<void>;
-  /** What snapshots keep and what the source needs; see {@link SnapshotCapabilities}. */
+  /**
+   * What snapshots keep and what the source needs; see {@link SnapshotCapabilities}.
+   * Declare it only when `create({ snapshotId })` restores one into a new instance.
+   */
   capabilities?: SnapshotCapabilities;
   /** For `readiness: 'eventual'` providers: resolve once the snapshot can be restored. */
   waitUntilReady?: (config: TConfig, snapshotId: string, options?: { timeoutMs?: number }) => Promise<void>;
@@ -428,6 +502,10 @@ export interface ProviderConfig<TInstance = any, TConfig = any, TTemplate = any,
   sizes?: InstanceSizeResolver<TConfig>;
   /** Pure local standard-region placement and native request resolution. */
   regions?: RegionResolver<TConfig>;
+  /** Pure local GPU declarations and native request resolution. */
+  gpus?: InstanceGpuResolver<TConfig>;
+  /** Which operating systems the adapter boots, and the native options that boot each. Omitted: Linux only. */
+  os?: InstanceOsResolver<TConfig>;
   methods: {
     /** Instance lifecycle methods (canonical key). */
     instances?: InstanceMethods<TInstance, TConfig>;
@@ -492,6 +570,8 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
   sizing?: InstanceSizeMetadata;
   /** Set at create when `CreateInstanceOptions.regionClass` was resolved locally. */
   regionPlacement?: RegionPlacement;
+  /** Set at create when `CreateInstanceOptions.gpuClass` was resolved. */
+  gpuPlacement?: InstanceGpuMetadata;
   /** Present only when the provider implements runtime attach. */
   readonly attachVolume?: (volume: string | Volume, mountPath: string) => Promise<void>;
   /** Present only when the provider implements runtime detach. */
@@ -501,6 +581,8 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
   readonly resume?: () => Promise<void>;
   /** Present only when the provider implements lifetime extension. */
   readonly extendLifetime?: (ms: number) => Promise<void>;
+  /** Present whenever `extendLifetime` is. */
+  readonly getExpiresAt?: () => Promise<Date | null>;
   private daemonStreamState?: DaemonStreamState;
   /** Which runtime serves streaming `runCommand` and `startProcess`. */
   readonly processRuntime: { streaming: ProcessTier; processes: ProcessTier };
@@ -560,7 +642,13 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     }
     if (methods.extendLifetime) {
       const extend = methods.extendLifetime.bind(methods);
-      this.extendLifetime = (ms) => extend(this.instance, ms);
+      this.extendLifetime = async (ms) => {
+        await extend(this.instance, validateExtendMs(ms));
+      };
+    }
+    if (methods.getExpiresAt) {
+      const expiresAt = methods.getExpiresAt.bind(methods);
+      this.getExpiresAt = () => expiresAt(this.instance);
     }
   }
 
@@ -1137,26 +1225,60 @@ function abortPromise(signal?: AbortSignal): Promise<never> {
 class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceManager<TInstance> {
   readonly pause?: PauseCapabilities;
   readonly lifetime?: LifetimeCapabilities;
+  readonly commandLimit?: DeclaredCommandLimit;
+  readonly concurrentCommands?: true;
+  readonly ociImages?: true;
+  readonly docker?: DockerCapabilities;
   readonly plan?: (options?: CreateInstanceOptions) => Promise<SandboxPlan>;
+  readonly createGroup?: (options: CreateInstanceOptions & SandboxGroupOptions) => Promise<{ group: SandboxGroupView; instances: ProviderInstance<TInstance>[] }>;
+  readonly releaseGroup?: (groupId: string) => Promise<SandboxGroupView>;
   constructor(
     private config: TConfig,
     private providerName: string,
     private methods: InstanceMethods<TInstance, TConfig>,
-    private providerInstance: Provider & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager },
+    private providerInstance: Provider & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager; readonly gpus: InstanceGpuManager; readonly os: InstanceOsManager },
     private runtimeMode: 'shell' | 'daemond' = 'shell'
   ) {
     if (methods.pause && methods.resume) {
       this.pause = methods.pauseCapabilities ?? { memory: false };
     }
-    if (methods.lifetime || methods.extendLifetime) {
-      this.lifetime = { ...methods.lifetime, extendable: !!methods.extendLifetime };
+    if (methods.lifetime?.unbounded && methods.lifetime.maxMs !== undefined) {
+      throw new Error(`${providerName}: lifetime declares both maxMs and unbounded; a provider has a limit or it doesn't`);
     }
+    if (methods.extendLifetime && !methods.getExpiresAt) {
+      throw new Error(`${providerName}: extendLifetime needs getExpiresAt, so callers can tell how far to extend`);
+    }
+    if (methods.lifetime?.routed && (methods.lifetime.maxMs !== undefined || methods.lifetime.unbounded)) {
+      throw new Error(`${providerName}: a routed lifetime declares no maxMs or unbounded of its own`);
+    }
+    if (methods.commandLimit) {
+      const kinds = ['maxMs', 'unbounded', 'routed', 'unknown'].filter((k) => (methods.commandLimit as Record<string, unknown>)[k] !== undefined);
+      if (kinds.length !== 1) throw new Error(`${providerName}: commandLimit declares exactly one of maxMs / unbounded / routed / unknown`);
+      this.commandLimit = methods.commandLimit;
+    }
+    if (methods.lifetime || methods.extendLifetime) {
+      this.lifetime = { ...(methods.lifetime as Omit<LifetimeCapabilities, 'extendable'> | undefined), extendable: !!methods.extendLifetime };
+    }
+    if (methods.concurrentCommands) this.concurrentCommands = true;
+    if (methods.ociImages) this.ociImages = true;
+    if (methods.docker) this.docker = methods.docker;
     const plan = methods.plan;
     if (plan) {
       this.plan = async (options?: CreateInstanceOptions) => {
         return plan(this.config, this.prepareCreate(options).options);
       };
     }
+    const createGroup = methods.createGroup;
+    if (createGroup) {
+      this.createGroup = async (options: CreateInstanceOptions & SandboxGroupOptions) => {
+        // The members are ordinary creates: the same size and region resolution.
+        const prepared = this.prepareCreate(options).options as CreateInstanceOptions & SandboxGroupOptions;
+        const { group, instances } = await createGroup(this.config, prepared);
+        return { group, instances: instances.map((result) => this.wrap(result)) };
+      };
+    }
+    const releaseGroup = methods.releaseGroup;
+    if (releaseGroup) this.releaseGroup = (groupId: string) => releaseGroup(this.config, groupId);
   }
 
   private wrap(result: InstanceLifecycleResult<TInstance>): GeneratedInstance<TInstance> {
@@ -1173,15 +1295,30 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     );
   }
 
-  /** Size and region resolution shared by `create` and `plan`, so a plan sees the options create would send. */
+  /** Size, GPU and region resolution shared by `create` and `plan`, so a plan sees the options create would send. */
   private prepareCreate(options?: CreateInstanceOptions): {
     options?: CreateInstanceOptions;
     sizing?: InstanceSizeMetadata;
+    gpuPlacement?: InstanceGpuMetadata;
     regionPlacement?: RegionPlacement;
   } {
     const standardRequest = hasInstanceSizeRequest(options);
-    if (standardRequest) validateInstanceSizeOptions(options!);
+    if (standardRequest) {
+      const profile = validateInstanceSizeOptions(options!);
+      // Either spelling (`large` or `lg`): resolvers and adapters only see the size class.
+      if (options!.sizeClass !== profile.sizeClass) options = { ...options!, sizeClass: profile.sizeClass };
+    }
+    const gpuRequest = getGpuRequest(options);
     throwIfAborted(options?.signal);
+    options = resolveLifetimeOptions(this.providerName, this.lifetime, options);
+    // OS first: its native options (Tuist's `platform: 'darwin'`) decide which shapes the size resolver offers.
+    if (options?.os !== undefined && !this.providerInstance.os.routed) {
+      const resolution = this.providerInstance.os.resolve(getInstanceOs(options.os));
+      if (resolution.status !== 'supported') throw new InstanceOsError('unsupported', resolution.reason, resolution);
+      const { os: _os, ...nativeRequest } = options;
+      options = applyOsPatch(nativeRequest, resolution.nativeOptions);
+    }
+    const rawSizeClass = options?.sizeClass;
     let sizing: InstanceSizeMetadata | undefined;
     if (standardRequest && options) {
       const resolution = this.providerInstance.sizes!.resolve(options.sizeClass!, options);
@@ -1200,6 +1337,18 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
       // sizeClass is SDK-only, even if a custom resolver accidentally includes it.
       delete options.sizeClass;
     }
+    let gpuPlacement: InstanceGpuMetadata | undefined;
+    if (gpuRequest && options) {
+      // Resolved with the caller's sizeClass in view (host CPU/RAM caps), after the size patch.
+      const resolution = this.providerInstance.gpus.resolve(options.gpuClass!, { ...options, ...(standardRequest && rawSizeClass !== undefined ? { sizeClass: rawSizeClass } : {}) });
+      if (resolution.status !== 'supported') throw new InstanceGpuError(resolution.status, resolution.reason, resolution);
+      gpuPlacement = Object.freeze({
+        requested: resolution.requested, model: resolution.model, count: resolution.count,
+        memoryGB: resolution.memoryGB, preemptible: resolution.preemptible, provenance: resolution.provenance,
+      });
+      const { gpuClass: _gpuClass, ...nativeRequest } = options;
+      options = applyGpuPatch(nativeRequest as Record<string, unknown>, resolution.nativeOptions) as CreateInstanceOptions;
+    }
     let regionPlacement: RegionPlacement | undefined;
     const regionRequest = getRegionRequest(options);
     if (regionRequest && !this.providerInstance.regions.routed) {
@@ -1208,11 +1357,11 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
       const { regionClass: _regionClass, regionMode: _regionMode, ...nativeRequest } = options!;
       options = applyRegionPatch(nativeRequest, resolved.nativeOptions);
     }
-    return { options, sizing, regionPlacement };
+    return { options, sizing, gpuPlacement, regionPlacement };
   }
 
   async create(rawOptions?: CreateInstanceOptions): Promise<ProviderInstance<TInstance>> {
-    const { options, sizing, regionPlacement } = this.prepareCreate(rawOptions);
+    const { options, sizing, gpuPlacement, regionPlacement } = this.prepareCreate(rawOptions);
     const signal = options?.signal;
     const runCreate = () => this.methods.create(this.config, options).then(normalizeInstanceResult);
     // Create-time volume mounts hit the same detach-settle race as
@@ -1241,6 +1390,7 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     const instance = this.wrap(result);
     if (sizing) Object.defineProperty(instance, 'sizing', { value: sizing, enumerable: true, writable: false });
     if (regionPlacement) Object.defineProperty(instance, 'regionPlacement', { value: regionPlacement, enumerable: true, writable: false });
+    if (gpuPlacement) Object.defineProperty(instance, 'gpuPlacement', { value: gpuPlacement, enumerable: true, writable: false });
 
     if (options?.egress && typeof options.egress === 'object' && !Array.isArray(options.egress)) {
       throwIfAborted(signal);
@@ -1279,8 +1429,12 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     const instance = this.wrap(result);
     // Reattach a running router's info; nothing to read if none ever ran.
     // Only via a native file API: the shell fallback would turn every getById
-    // into command execs on the box.
-    if (this.methods.filesystem) {
+    // into command execs on the box. A provider that records no router was
+    // requested skips the read entirely.
+    if (
+      this.methods.filesystem &&
+      this.methods.egressRequested?.(normalizeInstanceResult(result).instance) !== false
+    ) {
       instance.egress = await readInstanceEgress(instance).catch(() => undefined);
     }
     return instance;
@@ -1392,6 +1546,8 @@ class GeneratedProvider<TInstance, TConfig, TTemplate, TSnapshot, TVolume extend
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
+  readonly gpus: InstanceGpuManager;
+  readonly os: InstanceOsManager;
   readonly instances: ProviderInstanceManager<TInstance>;
   /** @deprecated Use `instances`. Always the same manager object. */
   readonly sandbox: ProviderInstanceManager<TInstance>;
@@ -1406,6 +1562,10 @@ class GeneratedProvider<TInstance, TConfig, TTemplate, TSnapshot, TVolume extend
     Object.defineProperty(this, 'sizes', { writable: false, configurable: false });
     this.regions = createRegionManager(config, providerConfig.regions);
     Object.defineProperty(this, 'regions', { writable: false, configurable: false });
+    this.gpus = createInstanceGpuManager(config, providerConfig.gpus);
+    Object.defineProperty(this, 'gpus', { writable: false, configurable: false });
+    this.os = createOsManager(config, providerConfig.os);
+    Object.defineProperty(this, 'os', { writable: false, configurable: false });
 
     const instanceMethods = providerConfig.methods.instances ?? providerConfig.methods.sandbox;
     if (!instanceMethods) {
@@ -1462,8 +1622,10 @@ function splitProcessRuntime<TConfig>(rawConfig: TConfig & ProcessRuntimeOptions
  */
 export function defineProvider<TInstance, TConfig = any, TTemplate = any, TSnapshot = any, TVolume extends Volume = Volume>(
   providerConfig: ProviderConfig<TInstance, TConfig, TTemplate, TSnapshot, TVolume>
-): (config: TConfig & ProcessRuntimeOptions) => Provider<TInstance, TTemplate, TSnapshot, TVolume> & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager } {
+): (config: TConfig & ProcessRuntimeOptions) => Provider<TInstance, TTemplate, TSnapshot, TVolume> & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager; readonly gpus: InstanceGpuManager; readonly os: InstanceOsManager } {
   return (config: TConfig & ProcessRuntimeOptions) => {
     return new GeneratedProvider(config, providerConfig);
   };
 }
+
+

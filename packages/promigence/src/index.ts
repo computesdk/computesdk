@@ -5,7 +5,8 @@
  * operation goes through the Promigence SDK (`@promigence/sdk`).
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
+import type { ProcessRuntimeOptions } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 import type {
   CommandResult,
   CreateInstanceOptions,
@@ -13,16 +14,34 @@ import type {
   FileEntry,
   InstanceInfo,
   InstanceSizeClass,
-  InstanceSizeResources,
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider';
+import {
+  PROVIDER,
+  PROMIGENCE_SIZE_TIERS,
+  PROMIGENCE_SIZE_SNAPSHOTS,
+  sizeSnapshotOf,
+  promigenceRegions,
+  promigenceSizes,
+  promigenceLifetimeFor,
+  promigenceCommandLimit,
+  show,
+  promigencePauseCapabilities,
+  promigenceSnapshotCapabilities,
+  promigenceOciImages,
+} from './metadata';
+
+export { PROMIGENCE_SIZE_TIERS, PROMIGENCE_SIZE_SNAPSHOTS, promigenceMetadata } from './metadata';
+export type { PromigenceLifetimePlan, PromigenceMetadataConfig, PromigenceSizeTier } from './metadata';
+import type { PromigenceLifetimePlan } from './metadata';
 import {
   CommandExitError,
   CommandTimeoutError,
   NotFoundError,
   PromigenceClient,
   PromigenceError,
+  PreviewsUnavailableError,
   Sandbox,
 } from '@promigence/sdk';
 import type {
@@ -55,8 +74,8 @@ export interface PromigenceConfig {
    */
   snapshot?: string;
   /**
-   * Sandbox lifetime in milliseconds when `create()` sets none; also the bound on a command that
-   * sets none. Default: your account's.
+   * Sandbox lifetime in milliseconds (running time) when `create()` sets none, sent as is;
+   * also the bound on a command that sets none. Default: your account's (15 minutes unless raised).
    */
   timeout?: number;
   /** Size of a sandbox created from an `image`. Rejected without an image: a snapshot keeps its size. */
@@ -67,6 +86,8 @@ export interface PromigenceConfig {
   client?: PromigenceClient;
   /** Snapshot (id or alias) to boot per standard `sizeClass`; defaults to {@link PROMIGENCE_SIZE_SNAPSHOTS}. */
   sizeSnapshots?: Partial<Record<InstanceSizeClass, string>>;
+  /** Your Promigence plan, so the declared maximum lifetime is that plan's (default: the hour every account gets). */
+  lifetimePlan?: PromigenceLifetimePlan;
 }
 
 /** What `sandbox.getInstance()` returns: the Promigence SDK sandbox, its client and the provider config. */
@@ -86,8 +107,6 @@ interface PromigenceCreateOptions {
   registrySecret?: string;
 }
 
-const PROVIDER = 'promigence';
-
 /** Every state a sandbox reports before it has ended. */
 const LIVE_STATES = ['queued', 'ready', 'running', 'paused'];
 
@@ -99,10 +118,6 @@ function fromEnv(name: string): string | undefined {
   const value = typeof process === 'undefined' ? undefined : process.env?.[name];
   const trimmed = value?.trim();
   return trimmed ? trimmed : undefined;
-}
-
-function show(value: unknown): string {
-  return typeof value === 'string' ? JSON.stringify(value) : String(value);
 }
 
 function promigenceError(
@@ -282,6 +297,46 @@ function createdAtOf(rec: SandboxRecord): Date {
   return new Date(0);
 }
 
+/**
+ * A sandbox's timeout and deadline, read fresh. Its timeout is "the sandbox's total lifetime, counted from its
+ * start" in running time, and `timeout_ms - elapsed_ms is the time left` (@promigence/sdk sandbox.d.ts
+ * `setTimeout`, client.d.ts `timeout_ms`/`elapsed_ms`), so the deadline is now plus that. Paused time doesn't
+ * count, so for a paused sandbox it is when it would end if resumed now. Every sandbox has a timeout (the
+ * account default applies when none is asked for), so a missing one is an error.
+ */
+async function deadlineOf(inst: PromigenceInstance): Promise<{ timeoutMs: number; deadline: number }> {
+  let rec: SandboxRecord;
+  try {
+    rec = await inst.sandbox.getInfo();
+  } catch (e) {
+    rethrow(e, 'sandbox info');
+  }
+  if (typeof rec.timeout_ms !== 'number' || typeof rec.elapsed_ms !== 'number') {
+    throw invalidArgument(
+      `Promigence: sandbox ${inst.sandbox.sandboxId} does not report its timeout and running time, so its deadline is unknown`,
+      'Set the total running time with sandbox.getInstance().sandbox.setTimeout(ms).'
+    );
+  }
+  return { timeoutMs: rec.timeout_ms, deadline: Date.now() + rec.timeout_ms - rec.elapsed_ms };
+}
+
+async function getExpiresAt(inst: PromigenceInstance): Promise<Date | null> {
+  return new Date((await deadlineOf(inst)).deadline);
+}
+
+/**
+ * Moves a sandbox's deadline (deadlineOf) `ms` later: its timeout becomes that plus `ms`, sent as is;
+ * Promigence rejects one past the account's session limit (`me().limits.max_session_s`).
+ */
+async function extendLifetime(inst: PromigenceInstance, ms: number): Promise<void> {
+  const { timeoutMs } = await deadlineOf(inst);
+  try {
+    await inst.sandbox.setTimeout(Math.ceil(timeoutMs + ms));
+  } catch (e) {
+    rethrow(e, 'lifetime extension');
+  }
+}
+
 /** Runs a filesystem command; a non-zero exit is an error that names the operation. */
 async function execOrThrow(inst: PromigenceInstance, command: string, what: string): Promise<void> {
   let r: PromigenceCommandResult;
@@ -401,40 +456,7 @@ function toSnapshotInfo(s: SnapshotRecord) {
   };
 }
 
-/**
- * The Promigence tier each standard size boots (www.promigence.ai/pricing lists eight shapes, and
- * www.promigence.ai/templates.json each tier's disk): the smallest tier that is that size. sm (1 vCPU / 2 GiB) has none, since the only 1-vCPU tier has 1 GiB.
- * `small-6` (2 vCPU / 6 GiB) and `large` (8 vCPU / 32 GiB) are larger shapes of md and xl, reachable
- * with the native `tier` option.
- */
-export const PROMIGENCE_SIZE_TIERS: Readonly<Partial<Record<InstanceSizeClass, { tier: Tier; shape: InstanceSizeResources }>>> =
-  Object.freeze({
-    xs: Object.freeze({ tier: 'xsmall', shape: Object.freeze({ vcpus: 1, memoryMiB: 1024, diskMiB: 10240 }) }),
-    md: Object.freeze({ tier: 'small', shape: Object.freeze({ vcpus: 2, memoryMiB: 4096, diskMiB: 10240 }) }),
-    lg: Object.freeze({ tier: 'medium', shape: Object.freeze({ vcpus: 4, memoryMiB: 16384, diskMiB: 20480 }) }),
-    xl: Object.freeze({ tier: 'large-16', shape: Object.freeze({ vcpus: 8, memoryMiB: 16384, diskMiB: 40960 }) }),
-    '2xl': Object.freeze({ tier: 'xlarge', shape: Object.freeze({ vcpus: 16, memoryMiB: 32768, diskMiB: 81920 }) }),
-    '3xl': Object.freeze({ tier: '2xlarge', shape: Object.freeze({ vcpus: 32, memoryMiB: 65536, diskMiB: 163840 }) }),
-  });
 
-/**
- * The snapshot alias each standard size boots when `create()` names no image or snapshot. A snapshot
- * is an organization's own, so `scripts/provider-setup.mjs promigence` builds these (node:22, same
- * names as the other template-sized providers) in each account. md boots the built-in base, which is
- * small (2 vCPU / 4 GiB) in every account.
- */
-export const PROMIGENCE_SIZE_SNAPSHOTS: Readonly<Partial<Record<InstanceSizeClass, string>>> = Object.freeze({
-  xs: 'csdk-node22-1cpu-1gb',
-  lg: 'csdk-node22-4cpu-16gb',
-  xl: 'csdk-node22-8cpu-16gb',
-  '2xl': 'csdk-node22-16cpu-32gb',
-  '3xl': 'csdk-node22-32cpu-64gb',
-});
-
-function sizeSnapshotOf(config: PromigenceConfig, sizeClass: InstanceSizeClass): string | undefined {
-  const name = config.sizeSnapshots?.[sizeClass] ?? PROMIGENCE_SIZE_SNAPSHOTS[sizeClass];
-  return typeof name === 'string' && name.trim() ? name : undefined;
-}
 
 /** A create that failed because a standard-size snapshot was never built in this account. */
 function missingSizeSnapshot(config: PromigenceConfig, snapshot: unknown, e: unknown): string | undefined {
@@ -445,60 +467,11 @@ function missingSizeSnapshot(config: PromigenceConfig, snapshot: unknown, e: unk
     `Build it with scripts/provider-setup.mjs promigence, or pass image to build at tier ${PROMIGENCE_SIZE_TIERS[sizeClass]!.tier}.`;
 }
 
-/** The tier of the built-in `base` snapshot a create with no image and no snapshot starts from. */
-const BASE_TIER: Tier = 'small';
-
 /** The ComputeSDK provider: `promigence({ apiKey })`, or `promigence({})` to read the environment. */
-export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
+export const promigence = (config: PromigenceConfig & ProcessRuntimeOptions = {}) => defineProvider<PromigenceInstance, PromigenceConfig>({
   name: PROVIDER,
-  regions: {
-    support: () => ({ placement: 'provider-placed', regions: {} }),
-  },
-  // A tier is chosen only when a sandbox is created from an image; a snapshot keeps the tier it
-  // was built at, and the built-in base is small.
-  sizes: (config, profile, options) => {
-    const o = (options ?? {}) as CreateInstanceOptions & PromigenceCreateOptions;
-    if (o.tier !== undefined) throw new InstanceSizeError('conflict', 'cannot combine sizeClass with the Promigence tier option');
-    const entry = PROMIGENCE_SIZE_TIERS[profile.sizeClass];
-    if (!entry) {
-      return {
-        status: 'unsupported',
-        reason: `Promigence has no ${profile.sizeClass} tier (${profile.vcpus} vCPU / ${profile.memoryMiB} MiB): ` +
-          'its only 1-vCPU tier is xsmall (1 vCPU, 1 GiB), which is xs.',
-      };
-    }
-    const resolved = entry.shape;
-    if (o.image !== undefined) {
-      return { status: 'supported', nativeOptions: { tier: entry.tier }, resolved };
-    }
-    const snapshot = o.templateId ?? o.snapshotId ?? config.snapshot;
-    if (snapshot !== undefined) {
-      return {
-        status: 'unsupported',
-        reason: `A Promigence snapshot (${show(snapshot)}) keeps the tier it was built at, which is not known here. ` +
-          `Pass image to build at tier ${entry.tier}, or create from the snapshot without sizeClass.`,
-      };
-    }
-    if (config.tier !== undefined) {
-      return {
-        status: 'unsupported',
-        reason: `The configured Promigence tier (${show(config.tier)}) applies only to image builds, and a snapshot keeps its own tier. ` +
-          `Pass image to build at tier ${entry.tier}, or remove tier from the config.`,
-      };
-    }
-    const sizeSnapshot = sizeSnapshotOf(config, profile.sizeClass);
-    if (sizeSnapshot !== undefined) {
-      return { status: 'supported', nativeOptions: { snapshotId: sizeSnapshot }, resolved };
-    }
-    if (entry.tier === BASE_TIER) {
-      return { status: 'supported', nativeOptions: {} as Record<string, string>, resolved };
-    }
-    return {
-      status: 'requires-build',
-      reason: `The built-in Promigence base snapshot is small (2 vCPU, 4 GiB). Pass image to build at tier ${entry.tier}, ` +
-        `or build a snapshot with promigence snapshot create --tier ${entry.tier} and name it in sizeSnapshots.`,
-    };
-  },
+  regions: promigenceRegions,
+  sizes: promigenceSizes,
   methods: {
     instances: {
       create: async (config: PromigenceConfig, options?: CreateInstanceOptions) => {
@@ -706,11 +679,32 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
         };
       },
 
-      getUrl: async (_inst: PromigenceInstance, options: { port: number; protocol?: string }): Promise<string> => {
-        throw unsupported(
-          `Promigence does not offer preview URLs yet, so getUrl() has no URL for port ${options.port}.`,
-          `To reach a server in the sandbox, call it from a command in the same sandbox, for example with curl on port ${options.port}.`
-        );
+      /**
+       * The port's preview URL: an unexpired one already minted for the port is reused, else one is
+       * minted with `ports.expose` (its length is the one the sandbox's project or organization
+       * chose). Anyone holding the URL reaches the port until it is revoked or the sandbox ends.
+       * `protocol` replaces the URL's scheme (`wss` for a WebSocket client).
+       */
+      getUrl: async (inst: PromigenceInstance, options: { port: number; protocol?: string }): Promise<string> => {
+        const { port } = options;
+        let url: string;
+        try {
+          // A URL with under a minute left would die in the caller's hands; mint a fresh one instead.
+          const nowNs = (Date.now() + 60_000) * 1_000_000;
+          const existing = (await inst.sandbox.ports.list()).find(
+            (p) => p.port === port && (p.expires_unix_ns == null || p.expires_unix_ns > nowNs)
+          );
+          url = (existing ?? (await inst.sandbox.ports.expose(port))).url;
+        } catch (e) {
+          if (e instanceof PreviewsUnavailableError) {
+            throw unsupported(
+              `Preview URLs are switched off for this Promigence account, so getUrl() has no URL for port ${port}.`,
+              `Ask Promigence to turn previews on for the account, or reach the server from a command in the same sandbox, for example with curl on port ${port}.`
+            );
+          }
+          rethrow(e, `preview URL for port ${port}`);
+        }
+        return options.protocol ? url.replace(/^[a-z][a-z0-9+.-]*:/i, `${options.protocol.replace(/:$/, '')}:`) : url;
       },
 
       getInstance: (inst: PromigenceInstance): PromigenceInstance => inst,
@@ -735,7 +729,14 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
         }
       },
 
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: promigencePauseCapabilities,
+
+      // 24 h on Dedicated, 1 h on Pay as you go (see metadata.ts).
+      lifetime: promigenceLifetimeFor(config),
+      commandLimit: promigenceCommandLimit,
+      ociImages: promigenceOciImages,
+      extendLifetime,
+      getExpiresAt,
 
       filesystem: {
         readFile: (inst: PromigenceInstance, path: string): Promise<string> =>
@@ -765,9 +766,7 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
     },
 
     snapshot: {
-      // The whole sandbox, memory included: a restored sandbox has the files and running processes
-      // the source had. Only background execs are ended to take it.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: promigenceSnapshotCapabilities,
       /**
        * A snapshot of the sandbox as it is now; the sandbox keeps running. Background execs are
        * ended to take it (`metadata.backgroundExecsKilled`). Restore with `create({ snapshotId })`.
@@ -840,6 +839,6 @@ export const promigence = defineProvider<PromigenceInstance, PromigenceConfig>({
       },
     },
   },
-});
+})(config);
 
 export { PromigenceClient, PromigenceError, Sandbox as PromigenceSandbox } from '@promigence/sdk';

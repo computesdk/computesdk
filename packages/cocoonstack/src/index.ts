@@ -373,7 +373,7 @@ function sizeFor(resolved: Resolved, options?: CreateSandboxOptions): Cocoonstac
 
 function ttlFor(resolved: Resolved, options?: CreateSandboxOptions): number {
   if (!options?.timeout) return resolved.ttlSeconds;
-  return Math.min(MAX_TTL_SECONDS, Math.ceil(options.timeout / 1000));
+  return Math.ceil(options.timeout / 1000);
 }
 
 function fromRow(config: CocoonstackConfig, row: SandboxRow, token: string): CocoonstackSandbox {
@@ -590,6 +590,22 @@ const provider = defineProvider<CocoonstackSandbox, CocoonstackConfig>({
   name: PROVIDER,
   methods: {
     sandbox: {
+      // The claim lease: the node reaps the sandbox when it runs out. 300 s
+      // unless configured, at most 24 hours. `ttlFor` sends every create's lease
+      // as `ttl_seconds` on POST /v1/claim as given; sandboxd enforces its cap.
+      // sandboxd reaps a claim at its TTL: "`ttl_seconds` 0 means the server default (5 minutes);
+      // capped at 24h" (github.com/cocoonstack/sandbox docs/sandboxd-api.md).
+      // The only idle timer is the node's `idle_hibernate_seconds`, "0 (off)" by default, and an
+      // open buffered exec holds its clock: "the clock restarts when the last connection closes,
+      // so a long command is never cut short" (docs/deploy.md, Configuration). It is a
+      // self-hosted operator opt-in that hibernates (processes kept) rather than reaps.
+      lifetime: { defaultMs: DEFAULT_TTL_SECONDS * 1000, maxMs: MAX_TTL_SECONDS * 1000 },
+      // Self-hosted sandboxd: buffered exec `timeout_seconds` "0 means no limit beyond the
+      // request itself" (github.com/cocoonstack/sandbox docs/sandboxd-api.md, POST /exec), and
+      // `exec` sends the caller's timeout with an HTTP timeout 5 s past it. An untimed command
+      // gets no `timeout_seconds` and the HTTP request timeout (DEFAULT_REQUEST_TIMEOUT_MS,
+      // 120 s unless `requestTimeoutMs` is configured); the client hanging up kills it.
+      commandLimit: { unbounded: true, defaultMs: DEFAULT_REQUEST_TIMEOUT_MS },
       create: async (config, options) => {
         const resolved = resolve(config);
         const template = options?.templateId ?? options?.image ?? resolved.template;

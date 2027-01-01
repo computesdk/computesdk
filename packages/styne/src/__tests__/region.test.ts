@@ -88,7 +88,7 @@ describe('regional routing', () => {
       const match = /^\/sandboxes\/([^/?]+)(\/[^?]*)?(?:\?path=(.*))?$/.exec(path);
       if (!match) return json(404, { message: 'no route' });
       const [, id, rest = '', file] = match;
-      if (method === 'GET' && rest === '') return json(200, { sandboxID: id, domain: 'east.example.test', state: 'running' });
+      if (method === 'GET' && rest === '') return json(200, { sandboxID: id, domain: 'east.example.test', state: 'running', endAt: new Date(Date.now() + 300_000).toISOString() });
       if (method === 'DELETE' && rest === '') return json(200, {});
       if (method === 'POST' && rest === '/exec') {
         stream.respond({ ':status': 200, 'content-type': 'application/x-ndjson' });
@@ -205,7 +205,7 @@ describe('regional routing', () => {
     expect(where((call) => call.path === '/sandboxes')).toEqual(['global POST /sandboxes']);
     expect(calls.filter((call) => call.path !== '/sandboxes').every((call) => call.host === 'east')).toBe(true);
     expect(where((call) => call.path.startsWith(`/sandboxes/${id}`)).map((line) => line.split(' ').slice(0, 2).join(' '))).toEqual([
-      'east POST', 'east PUT', 'east GET', 'east GET', 'east POST', 'east POST', 'east POST', 'east POST', 'east DELETE',
+      'east POST', 'east PUT', 'east GET', 'east GET', 'east POST', 'east POST', 'east GET', 'east POST', 'east POST', 'east DELETE',
     ]);
   });
 

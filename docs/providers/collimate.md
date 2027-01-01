@@ -75,6 +75,8 @@ interface CollimateConfig {
   templateId?: string;
   /** Default execution timeout in seconds. Default: 900 */
   timeout?: number;
+  /** The API key's tier, for the declared lifetime limit: 'demo' (1 h, the default) or 'pro' (24 h) */
+  lifetimePlan?: 'demo' | 'pro';
 }
 ```
 

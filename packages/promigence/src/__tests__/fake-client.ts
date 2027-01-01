@@ -14,10 +14,12 @@ export interface FakeOptions {
   /** Sandboxes start queued and become ready on `waitReady`. */
   readyLater?: boolean;
   /** An error to throw from one kind of call. */
-  fail?: Partial<Record<'create' | 'exec' | 'get' | 'kill' | 'files', Error>>;
+  fail?: Partial<Record<'create' | 'exec' | 'get' | 'kill' | 'files' | 'ports', Error>>;
   /** How long each line of the streaming loop takes, in ms (default 40). */
   tickMs?: number;
   snapshots?: Array<Record<string, unknown>>;
+  /** What `me()` reports as `limits.max_session_s`; absent when undefined. */
+  maxSessionS?: number;
 }
 
 export interface Call {
@@ -32,6 +34,8 @@ interface SandboxRow {
   state: string;
   created_at: string;
   timeout_ms?: number;
+  /** Running time since hand-over, paused time excluded; `null` when not known. */
+  elapsed_ms?: number | null;
   outcome?: string;
 }
 
@@ -71,6 +75,8 @@ export class FakeClient {
   readonly store = new Map<string, SandboxRow>();
   readonly execs = new Map<string, Exec>();
   readonly fs = new Map<string, FileNode>();
+  /** Preview URLs by sandbox; a test may add or age one. */
+  readonly portsStore = new Map<string, Array<{ sandbox_id: string; port: number; token: string; url: string; expires_unix_ns?: number | null }>>();
   readonly snapshotsStore: Array<Record<string, unknown>>;
   apiKey: string;
   readonly credentialsProblem = undefined;
@@ -287,6 +293,23 @@ export class FakeClient {
       },
       list: async (sandboxId: string) => [...this.execs.values()].map((e) => this.recordOf(sandboxId, e)),
     },
+    ports: {
+      list: async (sandboxId: string) => {
+        this.record('ports.list', sandboxId);
+        this.fail('ports');
+        this.need(sandboxId);
+        return (this.portsStore.get(sandboxId) ?? []).map((p) => ({ ...p }));
+      },
+      expose: async (sandboxId: string, port: number, opts?: unknown) => {
+        this.record('ports.expose', sandboxId, port, opts);
+        this.fail('ports');
+        this.need(sandboxId);
+        const token = `tok${this.nextId++}`;
+        const rec = { sandbox_id: sandboxId, port, token, url: `https://${token}.preview.test/`, expires_unix_ns: null };
+        this.portsStore.set(sandboxId, [...(this.portsStore.get(sandboxId) ?? []), rec]);
+        return { ...rec };
+      },
+    },
     get: async (sandboxId: string) => {
       this.record('sandboxes.get', sandboxId);
       this.fail('get');
@@ -307,6 +330,12 @@ export class FakeClient {
       const alreadyPaused = s.state === 'paused';
       s.state = 'paused';
       return { ok: true, sandbox_id: sandboxId, state: 'paused', paused_id: `pause_${sandboxId}`, took_ms: 5, ...(alreadyPaused ? { already_paused: true } : {}) };
+    },
+    patch: async (sandboxId: string, opts: { timeoutMs?: number }) => {
+      this.record('sandboxes.patch', sandboxId, opts);
+      const s = this.need(sandboxId);
+      if (opts.timeoutMs !== undefined) s.timeout_ms = opts.timeoutMs;
+      return { ok: true, sandbox_id: sandboxId, ...(opts.timeoutMs === undefined ? {} : { timeout_ms: opts.timeoutMs }) };
     },
     resume: async (sandboxId: string, opts?: Record<string, unknown>) => {
       this.record('sandboxes.resume', sandboxId, opts);
@@ -411,7 +440,8 @@ export class FakeClient {
 
   async me() {
     this.record('me');
-    return { org_id: 'org_1', default_spend_cap: 2 };
+    const limits = this.cfg.maxSessionS === undefined ? {} : { limits: { max_session_s: this.cfg.maxSessionS } };
+    return { org_id: 'org_1', default_spend_cap: 2, ...limits };
   }
 
   /** One page of snapshots: `limit` of them, and an opaque cursor to the next page. */

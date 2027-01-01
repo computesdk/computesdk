@@ -50,7 +50,7 @@ interface KubiConfig {
   apiKey?: string;
   /** API base URL; falls back to KUBI_API_URL, then https://api.trykubi.com */
   baseUrl?: string;
-  /** Sandbox lifetime in ms: Kubi deletes the screen this long after create (60 s to 30 days). Default 5 minutes. */
+  /** Sandbox lifetime in ms: Kubi deletes the screen this long after create (at least 60 s; past 30 days, no end time). Default 5 minutes. */
   timeout?: number;
 }
 ```

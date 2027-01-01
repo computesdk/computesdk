@@ -50,6 +50,8 @@ interface InstaboxConfig {
   apiKey?: string;
   /** API base URL - if not provided, will use INSTABOX_API_URL, then https://api.instabox.sh */
   apiUrl?: string;
+  /** 'free': declares the Free plan's 2-hour max run as the maximum lifetime */
+  lifetimePlan?: 'free';
 }
 ```
 
@@ -65,7 +67,9 @@ interface InstaboxConfig {
 ## Commands, files and ports
 
 `runCommand` runs through `bash -lc` and waits up to 10 minutes. `background: true` starts a detached job
-with no time limit. Streaming uses InstaBox's live output.
+with no time limit. Foreground commands use native streaming, including callers that
+only need the final result. If the service falls back to a buffered response and
+truncates it, the SDK reports an error.
 
 The filesystem uses InstaBox's file API. Relative paths start at `/data/home`.
 
@@ -86,7 +90,16 @@ The machine keeps running. The snapshot is ready later; use `snapshot.waitUntilR
 `template.list()` lists InstaBox's templates. Accounts can't build or delete them, so `template.create()` and
 `template.delete()` throw; use snapshots instead.
 
+## Lifetime
+
+No limit: a sandbox has no lifetime timeout (since SDK 0.6.0). An idle one pauses; it is deleted only by `destroy()`.
+
 ## Sizes
+
+`@computesdk/instabox/metadata` exports the standard sizes and lifecycle declarations
+without loading the InstaBox client. The hosted account's `allowedSpecs` determines
+which sizes it can create. The native `diskGiB` option must match the size's data disk
+on the hosted service.
 
 | `sizeClass` | vCPU / RAM |
 |---|---|

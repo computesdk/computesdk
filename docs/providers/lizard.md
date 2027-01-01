@@ -87,6 +87,7 @@ Custom templates must include the tools your commands use.
 | `timeout` | `300000` | Sandbox lifetime in milliseconds |
 | `size` | Service default (`medium`) | `small`, `medium` or `large` |
 | `region` | Service default | Region passed to the Lizard SDK |
+| `lifetimePlan` | unset (trial) | `trial` or `paid`: declares that plan's maximum lifetime |
 
 Create options can override `templateId`, `timeout` and `size`; they also accept
 `envs`, string-valued `metadata` and `snapshotId`.
@@ -94,7 +95,10 @@ Create options can override `templateId`, `timeout` and `size`; they also accept
 Sandbox lifetime and command timeout are separate. The sandbox lifetime accepts
 `0` (no deadline) or 1000–2147483647 ms. Command `timeout` accepts 1000–600000 ms,
 with the SDK's 60-second default when omitted. Commands do not extend the sandbox
-lifetime. Always destroy sandboxes when you finish.
+lifetime. `sandbox.extendLifetime(ms)` moves the current deadline `ms` later
+(Lizard takes 1000–2147483647 ms from now per call, with no total maximum) and
+leaves a sandbox without a deadline alone. The declared maximum is the Pro
+trial's hour; set `lifetimePlan: 'paid'` to declare the paid plan's limit. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none). Always destroy sandboxes when you finish.
 
 ## Commands and files
 

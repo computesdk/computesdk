@@ -116,11 +116,6 @@ function createTimeout(options: CreateInstanceOptions | undefined): { timeoutMs:
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error('Brezel sandbox timeout must be a positive finite number of milliseconds')
   }
-  if (timeoutMs > MAX_SANDBOX_TTL_MS) {
-    throw new Error(
-      `Brezel sandbox timeout cannot exceed ${MAX_SANDBOX_TTL_MS} milliseconds (30 days)`,
-    )
-  }
   return {
     timeoutMs,
     ttlSeconds: Math.ceil(Math.max(timeoutMs, MIN_SANDBOX_TTL_MS) / 1000),
@@ -176,6 +171,16 @@ export const brezel = defineProvider<Sandbox, ConfigWithClient>({
   name: 'brezel',
   methods: {
     instances: {
+      // Every create sends ttlSeconds (5 minutes unless `timeout` says otherwise)
+      // and Brezel refuses more than 30 days: `expires_after_seconds` "must be between 30
+      // and 2592000" (github.com/infercrane/brezel internal/domain/validation.go,
+      // spec/v1alpha1/sandbox.schema.json). The client has no call to extend it. Automatic standby is
+      // off unless `standby_after_seconds` > 0 (schema default 0), and this adapter never sets it.
+      lifetime: { defaultMs: DEFAULT_TIMEOUT_MS, maxMs: MAX_SANDBOX_TTL_MS },
+      // Brezel's node relay has "one hour for command output and duration" as a hard ceiling
+      // (https://github.com/infercrane/brezel/blob/main/docs/API.md). An untimed command is sent
+      // with the sandbox's own timeout, DEFAULT_TIMEOUT_MS (300 s) unless create set one.
+      commandLimit: { maxMs: 3_600_000, defaultMs: DEFAULT_TIMEOUT_MS },
       create: async (config: ConfigWithClient, options?: CreateInstanceOptions) => {
         validateCreateOptions(options)
         const { timeoutMs, ttlSeconds } = createTimeout(options)

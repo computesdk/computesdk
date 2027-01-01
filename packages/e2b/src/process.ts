@@ -19,8 +19,6 @@ import type {
 
 /** Exit code reported for a command killed by its timeout. */
 const TIMEOUT_EXIT_CODE = 124;
-/** Exit code reported when the command could not be started at all. */
-const START_FAILURE_EXIT_CODE = 127;
 /** How long a kill request may take before it is abandoned. */
 const KILL_REQUEST_TIMEOUT_MS = 10_000;
 
@@ -146,7 +144,8 @@ function launch(
 
 /**
  * `runCommand` and streaming `runCommand`: callbacks fire as envd delivers
- * output; a `timeout` kills the command's whole process group and reports 124.
+ * output; a `timeout` kills the command's whole process group and reports 124
+ * with `timedOut: true`.
  */
 export async function runE2BCommand(
   sandbox: E2BSandbox,
@@ -165,12 +164,8 @@ export async function runE2BCommand(
       onStderr: options.onStderr,
     });
   } catch (error) {
-    return {
-      stdout: '',
-      stderr: error instanceof Error ? error.message : String(error),
-      exitCode: START_FAILURE_EXIT_CODE,
-      durationMs: durationMs(),
-    };
+    // The provider couldn't start it: an API failure, which throws (docs/sdk/errors.md).
+    throw Object.assign(new Error(`Could not start the command: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
   }
 
   if (options.background) {
@@ -197,7 +192,7 @@ export async function runE2BCommand(
     const stderr = handle.stderr;
     await handle.disconnect();
     await signalProcess(sandbox, handle.pid, 'SIGKILL').catch(() => {});
-    return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: durationMs() };
+    return { stdout, stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: durationMs(), timedOut: true };
   } finally {
     clearTimeout(timer);
   }

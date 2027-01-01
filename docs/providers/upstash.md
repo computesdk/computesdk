@@ -102,6 +102,8 @@ Upstash supports two box variants:
 * **Default Box** — Full sandbox with filesystem, shell, snapshots, and preview URLs. Best for persistent or long-running work.
 * **Ephemeral Box** _(optional)_ — Lightweight, instant-ready box with code execution and filesystem only. No preview URLs. Best for short-lived, one-off tasks.
 
+A create `timeout` sets an ephemeral box's `ttl`, after which Upstash deletes it: rounded up to whole seconds, at most 3 days (the default when unset). A default box takes no lifetime, so the create `timeout` does not apply to it.
+
 For more details, see the [Upstash Box documentation](https://upstash.com/docs/box/overall/quickstart).
 
 ```typescript
@@ -120,7 +122,7 @@ interface UpstashConfig {
   apiKey?: string;
   /** Default runtime environment (e.g. 'node', 'python') */
   runtime?: string;
-  /** Execution timeout in milliseconds (default: 600000) */
+  /** Upstash SDK request timeout in milliseconds (the SDK's default: 600000) */
   timeout?: number;
 }
 ```

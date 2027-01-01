@@ -87,6 +87,8 @@ interface LelantosConfig {
 }
 ```
 
+A sandbox lives 300,000 ms by default; `instance.extendLifetime(ms)` moves its current end time `ms` later. No maximum lifetime is declared.
+
 Pointing the provider at a self-hosted or staging Lelantos slot is just a matter of setting `domain` (and optionally `apiUrl`):
 
 ```typescript

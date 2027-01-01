@@ -25,14 +25,16 @@ import {
 } from '@aws-sdk/client-bedrock-agentcore';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-sdk/types';
 import { randomUUID } from 'node:crypto';
-import { defineProvider } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds } from '@computesdk/provider';
 import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions } from 'computesdk';
-import { sq, buildCommand, wrapForCapture, parseWrappedResult, friendlyError, clampSessionTimeout } from './internal.js';
+import { sq, buildCommand, wrapForCapture, parseWrappedResult, friendlyError, toSessionTimeoutSeconds } from './internal.js';
+import { agentcoreLifetime, agentcoreCommandLimit, DEFAULT_SESSION_TIMEOUT_SECONDS } from './metadata.js';
+
+export { agentcoreMetadata } from './metadata.js';
+export type { AgentCoreMetadataConfig } from './metadata.js';
 
 /** The built-in managed code interpreter. */
 const DEFAULT_CODE_INTERPRETER = 'aws.codeinterpreter.v1';
-/** AgentCore default session timeout (seconds). */
-const DEFAULT_SESSION_TIMEOUT_SECONDS = 900;
 /**
  * Max base64 bytes per writeFile command. AgentCore's PTY input line caps around
  * 128KB and silently hangs beyond it, so stage large writes in bounded chunks.
@@ -51,7 +53,7 @@ export interface AgentCoreConfig {
   profile?: string;
   /** Explicit credentials. If omitted, the default AWS credential chain is used. */
   credentials?: AwsCredentialIdentity | AwsCredentialIdentityProvider;
-  /** Session idle timeout in seconds (max 28800 / 8h). Overridden by per-create `timeout`. */
+  /** Session lifetime (absolute TTL, not idle) in seconds, default 900, max 28800 / 8h. Overridden by per-create `timeout`. */
   sessionTimeoutSeconds?: number;
 }
 
@@ -175,17 +177,20 @@ const _provider = defineProvider<AgentCoreSandbox, AgentCoreConfig>({
   name: 'agentcore',
   methods: {
     instances: {
+      // StartCodeInterpreterSession's sessionTimeoutSeconds ends the session
+      // regardless of activity: 900 s by default, 28,800 s (8 h) at most.
+      // AgentCore has no call to lengthen a running session.
+      lifetime: agentcoreLifetime,
+      commandLimit: agentcoreCommandLimit,
       create: async (config: AgentCoreConfig, options?: CreateInstanceOptions) => {
         const client = createClient(config);
         const codeInterpreterIdentifier = config.codeInterpreterIdentifier || DEFAULT_CODE_INTERPRETER;
-        // Per-create `timeout` (ms) wins over config; clamp into AgentCore's
-        // accepted range so an out-of-bounds value doesn't fail with a raw
-        // ValidationException.
-        const sessionTimeoutSeconds = clampSessionTimeout(
-          options?.timeout
-            ? options.timeout / 1000
-            : config.sessionTimeoutSeconds ?? DEFAULT_SESSION_TIMEOUT_SECONDS,
-        );
+        // sessionTimeoutSeconds is AgentCore's absolute session TTL. Per-create
+        // `timeout` (ms) wins over config. Neither is lowered to the 8 h maximum:
+        // AgentCore refuses a longer one.
+        const sessionTimeoutSeconds = options?.timeout
+          ? toSessionTimeoutSeconds(lifetimeSeconds(options.timeout))
+          : toSessionTimeoutSeconds(config.sessionTimeoutSeconds ?? DEFAULT_SESSION_TIMEOUT_SECONDS);
 
         try {
           const response = await client.send(
@@ -293,12 +298,8 @@ const _provider = defineProvider<AgentCoreSandbox, AgentCoreConfig>({
           const parsed = await execCaptured(sandbox, buildCommand(command, options));
           return { ...parsed, durationMs: Date.now() - startTime };
         } catch (error) {
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          // A failed invocation (session expired, API error) throws; a command's own exit is a result.
+          throw Object.assign(new Error(`AgentCore runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 

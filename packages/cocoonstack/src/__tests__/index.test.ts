@@ -272,14 +272,24 @@ describe('Cocoon Stack ComputeSDK provider', () => {
     await expect(provider.sandbox.create({ size: 'huge' })).rejects.toThrow(/Unknown Cocoon Stack size/);
   });
 
+  it('declares the 5 minute default lease and the 24 hour cap, not extendable', () => {
+    expect(cocoonstack(config()).sandbox.lifetime).toEqual({ defaultMs: 300_000, maxMs: 86_400_000, extendable: false });
+  });
+
+  it('declares its command limit: no sandboxd cap, untimed commands end with the 120 s request timeout', () => {
+    expect(cocoonstack(config()).sandbox.commandLimit).toEqual({ unbounded: true, defaultMs: 120_000 });
+  });
+
   it('turns the create timeout into the claim lease', async () => {
     const provider = cocoonstack(config());
     await provider.sandbox.create({ timeout: 600_000 });
     await provider.sandbox.create({ timeout: 1_500 });
     await provider.sandbox.create({ timeout: 10 * 86_400_000 });
+    await provider.sandbox.create({ timeout: 86_400_000 });
     await cocoonstack({ ...config(), ttlSeconds: 900 }).sandbox.create();
+    await cocoonstack({ ...config(), ttlSeconds: 2 * 86_400 }).sandbox.create();
 
-    expect(fake.calls.map((call) => call.body?.ttl_seconds)).toEqual([600, 2, 86_400, 900]);
+    expect(fake.calls.map((call) => call.body?.ttl_seconds)).toEqual([600, 2, 864_000, 86_400, 900, 172_800]);
   });
 
   it('boots the template the caller names, else the configured default', async () => {

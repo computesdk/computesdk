@@ -22,6 +22,9 @@ export type {
   SnapshotCapabilities,
   PauseCapabilities,
   LifetimeCapabilities,
+  DeclaredLifetime,
+  DeclaredCommandLimit,
+  DockerCapabilities,
   FileEntry,
   RunCommandOptions,
   StartProcessOptions,
@@ -86,11 +89,14 @@ export type {
 
 // Works as both callable `compute({...}).sandbox.create()` and singleton
 // `compute.setConfig({...}); compute.sandbox.create()`.
-export { compute } from './compute';
-export type { CallableCompute, ExplicitComputeConfig, ComputeCreateVolumeOptions } from './compute';
+export { compute, InstanceGroupError } from './compute';
+export type { CallableCompute, ExplicitComputeConfig, ComputeCreateVolumeOptions, CreateInstanceGroupOptions, InstanceGroup } from './compute';
 
 export * from './sizes';
 export * from './regions';
+export * from './gpus';
+export * from './os';
+export * from './lifetime';
 
 // Shared provider framework and built-in ComputeSDK router.
 export * from './provider/index';

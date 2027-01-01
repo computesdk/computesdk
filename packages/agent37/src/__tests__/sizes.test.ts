@@ -44,3 +44,9 @@ describe('Agent37 standard size mapping (mock-only)', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+describe('Agent37 lifetime (mock-only)', () => {
+  it('declares no lifetime limit: an instance runs until it is deleted', () => {
+    expect(agent37({ apiKey: 'test' }).instances.lifetime).toEqual({ unbounded: true, extendable: false });
+  });
+});

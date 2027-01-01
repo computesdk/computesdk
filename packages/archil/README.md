@@ -33,6 +33,7 @@ npm install @computesdk/archil
 | `region`    | `ARCHIL_REGION`    | yes      | Archil region (e.g. `aws-us-east-1`)                 |
 | `baseUrl`   | —                  | no       | Override control-plane URL (for testing)             |
 | `execution` | `ARCHIL_EXECUTION` | no       | `"persistent"` (default) or `"exec"` (disk exec)     |
+| `lifetimePlan` | —               | no       | `"free"` (default), `"developer"` or `"team"`: declares that plan's session length |
 
 ## Usage
 

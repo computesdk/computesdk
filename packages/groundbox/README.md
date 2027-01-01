@@ -62,6 +62,8 @@ interface GroundboxConfig {
   fetch?: typeof fetch;
   /** The WebSocket live output and startProcess use. Defaults to the runtime's own (Node 22 has one). */
   WebSocket?: typeof WebSocket;
+  /** 'card-on-file' declares the 30-day lifetime limit; without it the no-card 60 minutes are declared. */
+  lifetimePlan?: 'no-card' | 'card-on-file';
 }
 ```
 
@@ -73,7 +75,7 @@ Without a key, the first call fails with the setup steps.
 |---|---|
 | `sizeClass` | `xs`, `sm`, `md`, `lg` or `xl`. See Sizes |
 | `cpus`, `memory_gb`, `disk_gb` | Groundbox's own size fields: 1 to 16 vCPUs, whole GB of memory up to 4 GB per vCPU, disk 1 to 100 GB. Default 2 vCPUs, 4 GB, 20 GB disk. A team runs at most two sandboxes of more than 8 vCPUs at once |
-| `timeout` | Lifetime in milliseconds, rounded up to whole minutes. Default one hour, 30 days at most |
+| `timeout` | Lifetime in milliseconds, rounded up to whole minutes and sent unchanged. Default one hour; Groundbox allows 30 days at most |
 | `on_timeout` | What the auto-stop does: `delete` (the default), or `stop` (keep the disk) or `pause` (keep memory too) so the sandbox can come back. Paid plan |
 | `envs` | Environment variables for every command |
 | `metadata` | Labels. Values that are not strings are stored as JSON. `name` is stored as the `name` label |
@@ -125,10 +127,12 @@ Each size is sent to the API as exactly that `cpus` and `memory_gb`. The API ref
 ```typescript
 await sandbox.pause();   // memory and disk are kept; billed for storage only
 await sandbox.resume();  // processes are running again
-await sandbox.extendLifetime(30 * 60_000); // auto-stop 30 minutes from now
+await sandbox.extendLifetime(30 * 60_000); // auto-stop 30 minutes later than it was
 ```
 
 A sandbox with volumes cannot be paused.
+
+Until a card is on file, a sandbox lives at most 60 minutes from its start, so `instances.lifetime` guarantees 60 minutes (`maxMs`) and lists 30 days for a team with a card under `maxMsByPlan`.
 
 ## Templates
 

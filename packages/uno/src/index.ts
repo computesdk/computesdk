@@ -10,10 +10,10 @@
  * @see https://uno.place/docs/api
  */
 
-import { defineProvider, escapeShellArg, InstanceSizeError, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider'
+import { unoCommandLimit, unoLifetime } from './metadata'
+import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef } from '@computesdk/provider'
 import type {
   CommandResult,
-  InstanceSizeClass,
   CreateInstanceOptions,
   CreateSnapshotOptions,
   FileEntry,
@@ -21,6 +21,11 @@ import type {
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider'
+import { pickDiskGb, unoRegions, unoSizes, unoPauseCapabilities, unoSnapshotCapabilities } from './metadata.js'
+import type { UnoConfig } from './metadata.js'
+
+export { unoMetadata } from './metadata.js'
+export type { UnoConfig } from './metadata.js'
 
 import {
   MAX_WAIT_READY_S,
@@ -31,31 +36,14 @@ import {
   isTransient,
   type UnoBox,
   type UnoClientOptions,
+  type UnoMemorySnapshot,
   type UnoVolume,
 } from './client.js'
 
 export { UnoClient, UnoError, DEFAULT_BASE_URL } from './client.js'
-export type { UnoBox, UnoRun, UnoClientOptions, UnoCreateBoxRequest, UnoVolume } from './client.js'
+export type { UnoBox, UnoRun, UnoClientOptions, UnoCreateBoxRequest, UnoMemorySnapshot, UnoVolume } from './client.js'
 
-export interface UnoConfig extends UnoClientOptions {
-  /**
-   * Region for new machines: `'us'` (High-end) or `'nl'`. Falls back to
-   * `UNO_REGION`; omitted means the account's default region.
-   */
-  region?: string
-  /** OS template slug (see `GET /api/v1/box-templates`). Default `'ubuntu-24.04'`. */
-  template?: string
-  /** Default vCPUs when `create` does not say. Default 2. */
-  vcpu?: number
-  /** Default memory in MiB when `create` does not say. Default 2048. */
-  ramMb?: number
-  /** Default disk in GB when `create` does not say. Default 10. */
-  diskGb?: number
-  /** How long `create` waits for the machine to boot, in ms. Default 120 000. */
-  readyTimeoutMs?: number
-  /** Size of a new volume in GB when `volume.create` does not say. Default 4. */
-  volumeGb?: number
-}
+
 
 export interface UnoSandbox {
   id: string
@@ -63,9 +51,28 @@ export interface UnoSandbox {
   client: UnoClient
   /** Environment from `create({ envs })`, applied to every command. */
   envs?: Record<string, string>
+  /** Commands run as root (`uno({ user: 'root' })`). */
+  asRoot?: boolean
 }
 
 const DEFAULT_TEMPLATE = 'ubuntu-24.04'
+
+/**
+ * `create({ image })` with a Docker image reference (`ubuntu:24.04`,
+ * `user/app:1`, `ghcr.io/owner/app@sha256:…`) boots the machine from that
+ * image; a bare word (`ubuntu-24.04`) stays an Uno template slug, as before.
+ * Template slugs never contain `:`, `/` or `@`.
+ */
+export function isDockerImageRef(s: string | undefined): s is string {
+  return typeof s === 'string' && /[:/@]/.test(s)
+}
+
+/** Which of `template` / `image` the create body carries. */
+export function imageOrTemplate(options: { templateId?: string, image?: string } | undefined, configTemplate?: string): { template?: string, image?: string } {
+  if (options?.templateId) return { template: options.templateId }
+  if (isDockerImageRef(options?.image)) return { image: options.image }
+  return { template: options?.image ?? configTemplate ?? DEFAULT_TEMPLATE }
+}
 const DEFAULT_COMMAND_TIMEOUT_MS = 300_000
 /** The API accepts up to 64 KiB of command text. */
 const MAX_COMMAND_BYTES = 64 * 1024
@@ -73,6 +80,9 @@ const MAX_COMMAND_BYTES = 64 * 1024
 type ConfigWithClient = UnoConfig & { __client?: UnoClient }
 
 function getClient(config: ConfigWithClient): UnoClient {
+  if (config.user !== undefined && config.user !== 'uno' && config.user !== 'root') {
+    throw new Error(`Uno provider option "user" must be 'uno' or 'root', got ${JSON.stringify(config.user)}`)
+  }
   if (!config.__client) config.__client = new UnoClient(config)
   return config.__client
 }
@@ -87,10 +97,7 @@ function pickVcpu(options: CreateInstanceOptions | undefined, fallback: number):
   return Math.max(1, Math.ceil(options?.vcpus ?? options?.cpus ?? options?.cpu ?? fallback))
 }
 
-function pickDiskGb(options: CreateInstanceOptions | undefined, fallback: number): number {
-  const mib = options?.diskMiB ?? options?.diskMb
-  return Math.max(4, mib ? Math.ceil(mib / 1024) : fallback)
-}
+
 
 /** Machine names: letters, digits, space and `. _ -`, up to 63 characters. */
 function safeName(name: string | undefined): string | undefined {
@@ -99,8 +106,8 @@ function safeName(name: string | undefined): string | undefined {
   return cleaned || undefined
 }
 
-function toSandbox(client: UnoClient, box: UnoBox, envs?: Record<string, string>): UnoSandbox {
-  return { id: String(box.id), box, client, envs }
+function toSandbox(config: ConfigWithClient, box: UnoBox, envs?: Record<string, string>): UnoSandbox {
+  return { id: String(box.id), box, client: getClient(config), envs, asRoot: config.user === 'root' }
 }
 
 function buildCommand(command: string, options?: RunCommandOptions): string {
@@ -108,6 +115,26 @@ function buildCommand(command: string, options?: RunCommandOptions): string {
   if (options?.cwd) full = `cd "${escapeShellArg(options.cwd)}" && ${full}`
   if (options?.background) full = `nohup bash -c "${escapeShellArg(full)}" >/dev/null 2>&1 &`
   return full
+}
+
+/** The API's longest command, in seconds. */
+const MAX_RUN_S = 3600
+/** How much later than root's own timeout the API's fires. */
+const ROOT_TIMEOUT_MARGIN_S = 10
+
+/** Variables sudo removes even with `-E` (or for some values). */
+const SUDO_DROPS =
+  /^(PATH|TMPDIR|LANG.*|LC_.*|IFS|CDPATH|LOCALDOMAIN|RES_OPTIONS|HOSTALIASES|NLSPATH|PATH_LOCALE|_?LD_.*|_RLD.*|SHLIB_PATH|LIBPATH|KRB5_.*|TERMINFO.*|TERMPATH|TERMCAP|ENV|BASH_ENV|PS4|GLOBIGNORE|BASHOPTS|SHELLOPTS|JAVA_TOOL_OPTIONS|PERL.*|FPATH|NULLCMD|READNULLCMD|ZDOTDIR|TMPPREFIX|PYTHON.*|RUBYLIB|RUBYOPT)$/
+
+/**
+ * Run `command` as root. `-E` keeps the environment except the variables above;
+ * those the command needs go on sudo's command line. Only those: arguments show
+ * in `ps` and in sudo's log, and an ordinary variable may hold a secret. The API's timeout runs as `uno` and cannot kill root's processes, so
+ * root gets a timeout of its own.
+ */
+function sudoCommand(command: string, envNames: string[], timeoutS: number): string {
+  const vars = [...new Set(['PATH', ...envNames.filter(name => SUDO_DROPS.test(name))])].map(name => `"${name}=$${name}"`).join(' ')
+  return `sudo -n -E env ${vars} timeout -k 5 ${timeoutS} bash -c "${escapeShellArg(command)}"`
 }
 
 function validateEnv(env: Record<string, string>): Record<string, string> {
@@ -158,47 +185,14 @@ function parseSize(stdout: string, what: string): number {
   return size
 }
 
-/**
- * Disk for the standard sizes the ComputeSDK platform also sells on Uno (its
- * `providerSizePresets`), in MiB. Other sizes keep the configured disk.
- */
-const STANDARD_DISK_MIB: Partial<Record<InstanceSizeClass, number>> = { sm: 10240, md: 20480, lg: 40960, xl: 81920 }
-
-/** Create options that set CPU, memory or disk directly, besides the ones the core already refuses. */
-const NATIVE_SHAPE_FIELDS = ['vcpu', 'ram_mb', 'ramMb', 'disk_gb', 'diskGb'] as const
-const DISK_FIELDS = ['diskMiB', 'diskMb'] as const
-
 export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
   name: 'uno',
-  regions: {
-    support: (_config, options) => options?.snapshotId
-      ? { placement: 'unknown', regions: {}, reason: 'An Uno clone from a snapshot does not accept a region.' }
-      : { placement: 'selectable', regions: { us: ['us'], 'eu-west': ['nl'] } },
-    nativeOptions: region => ({ region }),
-  },
-  // POST /api/v1/boxes takes vcpu / ram_mb / disk_gb as plain integers, so every
-  // standard size is its exact profile. Plan quotas (one machine: Small 1 vCPU /
-  // 1 GiB … Max 32 vCPU / 48 GiB; Enterprise: any) are the account's, not the API's.
-  sizes: (config, profile, options) => {
-    const native = NATIVE_SHAPE_FIELDS.find(key => options?.[key] !== undefined)
-    if (native) throw new InstanceSizeError('conflict', `cannot combine sizeClass with ${native}`)
-    const diskMiB = STANDARD_DISK_MIB[profile.sizeClass]
-    const disk = diskMiB === undefined ? undefined : DISK_FIELDS.find(key => options?.[key] !== undefined)
-    if (disk) throw new InstanceSizeError('conflict', `cannot combine sizeClass ${profile.sizeClass} (disk ${diskMiB} MiB) with ${disk}`)
-    if (options?.snapshotId !== undefined) {
-      return {
-        status: 'unsupported',
-        reason: 'An Uno machine made from a snapshot keeps the source machine\'s vCPU, memory and disk (the clone call takes no shape); drop snapshotId to create a standard size.',
-      }
-    }
-    const shape = { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB }
-    if (diskMiB === undefined) {
-      return { status: 'supported', nativeOptions: shape, resolved: { ...shape, diskMiB: pickDiskGb(options, config.diskGb ?? 10) * 1024 } }
-    }
-    return { status: 'supported', nativeOptions: { ...shape, diskMiB }, resolved: { ...shape, diskMiB } }
-  },
+  regions: unoRegions,
+  sizes: unoSizes,
   methods: {
     instances: {
+      lifetime: unoLifetime,
+      commandLimit: unoCommandLimit,
       create: async (config: ConfigWithClient, options?: CreateInstanceOptions) => {
         if (options?.snapshotId) return createFromSnapshot(config, options.snapshotId, options)
         const client = getClient(config)
@@ -214,7 +208,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
         try {
           box = await client.createBox(
             {
-              template: options?.templateId ?? options?.image ?? config.template ?? DEFAULT_TEMPLATE,
+              ...imageOrTemplate(options, config.template),
               vcpu: pickVcpu(options, config.vcpu ?? 2),
               ram_mb: pickRamMb(options, config.ramMb ?? 2048),
               disk_gb: pickDiskGb(options, config.diskGb ?? 10),
@@ -249,7 +243,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
           const ready = isReadyOrThrow(box)
             ? box
             : await client.waitReady(box.id, readyTimeoutMs, options?.signal, box.wait?.waited_ms ?? 0)
-          return { instance: toSandbox(client, ready, options?.envs), instanceId: String(ready.id) }
+          return { instance: toSandbox(config, ready, options?.envs), instanceId: String(ready.id) }
         } catch (err) {
           // Never leave a half-started machine behind on the caller's bill.
           await client.deleteBox(box.id).catch(() => {})
@@ -260,14 +254,14 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
       getById: async (config: ConfigWithClient, instanceId: string) => {
         const client = getClient(config)
         const box = await client.getBox(instanceId)
-        return box ? { instance: toSandbox(client, box), instanceId: String(box.id) } : null
+        return box ? { instance: toSandbox(config, box), instanceId: String(box.id) } : null
       },
 
       list: async (config: ConfigWithClient) => {
         const client = getClient(config)
         // Snapshots are sleeping machines too (see `snapshot` below); they are not instances.
         const boxes = (await client.listBoxes()).filter(box => !isSnapshotBox(box))
-        return boxes.map(box => ({ instance: toSandbox(client, box), instanceId: String(box.id) }))
+        return boxes.map(box => ({ instance: toSandbox(config, box), instanceId: String(box.id) }))
       },
 
       destroy: async (config: ConfigWithClient, instanceId: string) => {
@@ -276,16 +270,18 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
 
       runCommand: async (sandbox: UnoSandbox, command: string, options?: RunCommandOptions): Promise<CommandResult> => {
         const started = Date.now()
-        const cmd = buildCommand(command, options)
+        const built = buildCommand(command, options)
+        const env = validateEnv({ ...(sandbox.envs ?? {}), ...(options?.env ?? {}) })
+        const requestedS = Math.min(MAX_RUN_S, Math.max(1, Math.ceil((options?.timeout ?? DEFAULT_COMMAND_TIMEOUT_MS) / 1000)))
+        const rootS = Math.min(requestedS, MAX_RUN_S - ROOT_TIMEOUT_MARGIN_S)
+        const cmd = sandbox.asRoot ? sudoCommand(built, Object.keys(env), rootS) : built
         if (Buffer.byteLength(cmd, 'utf8') > MAX_COMMAND_BYTES) {
           throw new Error(`Uno accepts commands up to 64 KiB; write larger inputs with filesystem.writeFile first.`)
         }
-        const env = validateEnv({ ...(sandbox.envs ?? {}), ...(options?.env ?? {}) })
-        const timeoutMs = options?.timeout ?? DEFAULT_COMMAND_TIMEOUT_MS
         const run = await sandbox.client.run(sandbox.id, {
           cmd,
           env: Object.keys(env).length ? env : undefined,
-          timeout_s: Math.min(3600, Math.max(1, Math.ceil(timeoutMs / 1000))),
+          timeout_s: sandbox.asRoot ? rootS + ROOT_TIMEOUT_MARGIN_S : requestedS,
         })
         const stdout = run.stdout ?? ''
         let stderr = run.stderr ?? ''
@@ -348,12 +344,13 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
       resume: async (sandbox: UnoSandbox): Promise<void> => {
         await sandbox.client.wakeBox(sandbox.id)
       },
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: unoPauseCapabilities,
 
       filesystem: {
         readFile: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<string> => {
           const what = `Cannot read ${path}`
-          const native = await nativeOrNull(() => sandbox.client.readFileNative(sandbox.id, path), what)
+          // The file API acts as the `uno` user, so root's files go through commands.
+          const native = sandbox.asRoot ? null : await nativeOrNull(() => sandbox.client.readFileNative(sandbox.id, path), what)
           if (native) return native.toString('utf8')
           return (await readFileShell(run, sandbox, path, what)).toString('utf8')
         },
@@ -361,7 +358,7 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
         writeFile: async (sandbox: UnoSandbox, path: string, content: string, run: FsRunCommand): Promise<void> => {
           const what = `Cannot write ${path}`
           const data = Buffer.from(content, 'utf8')
-          if (await writeFileNative(run, sandbox, path, data, what)) return
+          if (!sandbox.asRoot && (await writeFileNative(run, sandbox, path, data, what))) return
           await writeFileShell(run, sandbox, path, data, what)
         },
 
@@ -405,7 +402,10 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
         },
 
         remove: async (sandbox: UnoSandbox, path: string, run: FsRunCommand): Promise<void> => {
-          await runOrThrow(run, sandbox, `rm -rf "${escapeShellArg(path)}"`, `Cannot remove ${path}`)
+          const command = `rm -rf "${escapeShellArg(path)}"`
+          // Checked without waiting: commands started together must keep their order.
+          if (sandbox.client.direct.isOpen(sandbox.id) && (await sandbox.client.removeDirect(sandbox.id, path, command))) return
+          await runOrThrow(run, sandbox, command, `Cannot remove ${path}`)
         },
       },
     },
@@ -419,21 +419,25 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
     // again, so one snapshot serves any number of instances. Memory is not
     // kept: processes do not survive, and /tmp is emptied by the instance's
     // boot. The snapshot id is the machine id.
+    //
+    // `create` with `scope: 'full'` takes a memory snapshot instead where the
+    // account has them: memory and disk at one instant, id `mem-…`, from which
+    // instances continue rather than boot. The API deletes it after a day, so
+    // it is never taken unasked. Any refusal goes back to the disk copy, so
+    // the capabilities below state what holds for every account.
     snapshot: {
-      capabilities: {
-        scope: 'rootfs',
-        memory: false,
-        destroysSource: false,
-        source: 'kept',
-        excludes: ['/tmp'],
-        fork: true,
-        readiness: 'immediate',
-      },
+      capabilities: unoSnapshotCapabilities,
 
       create: async (config: ConfigWithClient, instanceId: string, options?: CreateSnapshotOptions) => {
         const client = getClient(config)
         const name = snapshotName(String(parseBoxId(instanceId, 'instance')), options?.name)
+        // Also before a memory snapshot: should its memory not load, the machine boots from the disk alone.
         await flushDisk(client, instanceId)
+        if (options?.scope === 'full') {
+          // Refused or failed (the limit, an older server node, …): copy the disk, which also reports what is really wrong.
+          const mem = await client.createMemorySnapshot(instanceId, memorySnapshotName(options?.name)).catch(() => null)
+          if (mem) return toMemorySnapshot(mem)
+        }
         const since = Date.now() - 60_000
         let snap: UnoBox
         try {
@@ -458,15 +462,24 @@ export const uno = defineProvider<UnoSandbox, ConfigWithClient>({
 
       list: async (config: ConfigWithClient, options?: ListSnapshotsOptions) => {
         const source = options?.instanceId ?? options?.sandboxId
-        const snaps = (await getClient(config).listBoxes())
-          .filter(isSnapshotBox)
-          .filter(box => source === undefined || snapshotSource(box) === String(source))
-          .map(toSnapshot)
+        const client = getClient(config)
+        const [boxes, memory] = await Promise.all([client.listBoxes(), client.listMemorySnapshots()])
+        const snaps = [
+          ...memory.filter(s => s.state === 'ready' && (source === undefined || String(s.source_box_id) === String(source))).map(toMemorySnapshot),
+          ...boxes
+            .filter(isSnapshotBox)
+            .filter(box => source === undefined || snapshotSource(box) === String(source))
+            .map(toSnapshot),
+        ]
+        // Two lists, one order: `limit` must not hide a newer snapshot of the other kind.
+        if (memory.length) snaps.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
         return options?.limit ? snaps.slice(0, options.limit) : snaps
       },
 
       delete: async (config: ConfigWithClient, snapshotId: string) => {
         const client = getClient(config)
+        const memoryId = memorySnapshotId(snapshotId)
+        if (memoryId) return client.deleteMemorySnapshot(memoryId)
         const id = parseBoxId(snapshotId, 'snapshot')
         const box = await client.getBox(id)
         if (!box) return
@@ -576,6 +589,34 @@ function toSnapshot(box: UnoBox) {
   }
 }
 
+/** Memory snapshots have ids of their own, `mem-<number>`: a bare number is a machine. */
+const MEMORY_SNAPSHOT_ID = /^mem-(\d+)$/
+
+function memorySnapshotId(id: string): string | undefined {
+  return String(id).trim().match(MEMORY_SNAPSHOT_ID)?.[1]
+}
+
+/** Unique, and within what the API takes here: 40 characters, letters, digits, `-` and `_`. */
+function memorySnapshotName(name: string | undefined): string {
+  const base = `computesdk-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+  const extra = name?.replace(/[^A-Za-z0-9_-]/g, '-')
+  return extra ? `${base}-${extra}`.slice(0, 40) : base
+}
+
+function toMemorySnapshot(snap: UnoMemorySnapshot) {
+  return {
+    id: `mem-${snap.id}`,
+    provider: 'uno',
+    createdAt: new Date(snap.created_at),
+    metadata: {
+      name: snap.name,
+      sourceInstanceId: String(snap.source_box_id),
+      memory: true,
+      ...(snap.expires_at ? { expiresAt: new Date(snap.expires_at) } : {}),
+    },
+  }
+}
+
 function parseBoxId(id: string, what: string): number {
   if (!/^\d+$/.test(String(id).trim())) throw new Error(`Invalid Uno ${what} id ${JSON.stringify(id)}: expected a machine id`)
   return Number(id)
@@ -623,32 +664,48 @@ async function flushDisk(client: UnoClient, id: string | number): Promise<void> 
 /**
  * `instances.create({ snapshotId })`: a new machine from a snapshot's disk.
  * A snapshot id may also be a live machine's id (a fork of its current disk).
- * The new machine has the snapshot's shape (vCPU, memory, disk).
+ * The new machine has the snapshot's shape (vCPU, memory, disk). A memory
+ * snapshot (`mem-…`) has no other copy to fall back on: its source may have
+ * changed since, so a refusal is the caller's to see.
  */
 async function createFromSnapshot(config: ConfigWithClient, snapshotId: string, options: CreateInstanceOptions) {
   const client = getClient(config)
-  const source = parseBoxId(snapshotId, 'snapshot')
-  if (!knownSnapshots(client).has(String(source))) {
+  const memoryId = memorySnapshotId(snapshotId)
+  const source = memoryId ?? parseBoxId(snapshotId, 'snapshot')
+  if (!memoryId && !knownSnapshots(client).has(String(source))) {
     const src = await client.getBox(source)
     if (!src) throw new Error(`Uno snapshot ${snapshotId} not found`)
     // A live machine's disk is copied as it is now: flush first, as snapshot.create does.
     // A sleeping one has its last writes in saved memory, so it is woken for the flush and put back.
     if (!isSnapshotBox(src) && (src.status === 'running' || src.status === 'sleeping')) {
-      await flushDisk(client, source)
+      try {
+        await flushDisk(client, source)
+      } catch (err) {
+        // Put a woken machine back to sleep even when the flush failed: left awake, it runs and is billed.
+        if (src.status === 'sleeping') await client.sleepBox(source).catch(() => {})
+        throw err
+      }
       if (src.status === 'sleeping') await client.sleepBox(source)
     }
   }
-  const name = safeName(options.name) ?? `computesdk-${crypto.randomUUID().slice(0, 12)}`
+  const unique = crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+  const wanted = safeName(options.name)
+  // A lost answer is made up for by name, and names may repeat. The API holds this request while the machine
+  // starts, long enough for a namesake to appear, so here the name is made unique.
+  const name = !wanted ? `computesdk-${unique}` : memoryId ? `${wanted.slice(0, 50)}-${unique}` : wanted
   const since = Date.now() - 60_000
   const readyTimeoutMs = config.readyTimeoutMs ?? 120_000
   let box: UnoBox
   try {
-    box = await client.cloneBox(source, { name, signal: options.signal })
+    box = memoryId
+      ? await client.createFromMemorySnapshot(memoryId, { name, signal: options.signal, waitReadyS: Math.min(MAX_WAIT_READY_S, Math.floor(readyTimeoutMs / 1000)) })
+      : await client.cloneBox(source, { name, signal: options.signal })
   } catch (err) {
     // Same rule as create: a copy the API made before the connection died is adopted, or deleted if the caller gave up.
     const aborted = options.signal?.aborted === true
     if (!aborted && !isTransient(err)) throw err
-    const found = await client.findBoxByName(name, since).catch(() => null)
+    // After an abort the machine may appear a moment later: look a few times.
+    const found = await client.findBoxByName(name, since, aborted && memoryId ? 3 : 1).catch(() => null)
     if (!found) throw err
     if (aborted) {
       await client.deleteBox(found.id).catch(() => {})
@@ -657,8 +714,8 @@ async function createFromSnapshot(config: ConfigWithClient, snapshotId: string, 
     box = found
   }
   try {
-    const ready = isReadyOrThrow(box) ? box : await client.waitReady(box.id, readyTimeoutMs, options.signal)
-    return { instance: toSandbox(client, ready, options.envs), instanceId: String(ready.id) }
+    const ready = isReadyOrThrow(box) ? box : await client.waitReady(box.id, readyTimeoutMs, options.signal, box.wait?.waited_ms)
+    return { instance: toSandbox(config, ready, options.envs), instanceId: String(ready.id) }
   } catch (err) {
     await client.deleteBox(box.id).catch(() => {})
     throw err
@@ -711,13 +768,17 @@ async function readFileShell(run: FsRunCommand, sandbox: UnoSandbox, path: strin
  */
 async function writeFileNative(run: FsRunCommand, sandbox: UnoSandbox, path: string, data: Buffer, what: string): Promise<boolean> {
   const { client, id } = sandbox
+  if (client.nativeFiles !== false && (await nativeOrNull(() => client.direct.write(id, path, data), what))) return true
   if (data.length <= NATIVE_PART_BYTES) return (await nativeOrNull(async () => ((await client.writeFileNative(id, path, data)) ? true : null), what)) ?? false
   const tmp = `${path}.computesdk-${crypto.randomUUID().slice(0, 8)}.part`
   const first = await nativeOrNull(async () => ((await client.writeFileNative(id, tmp, data.subarray(0, NATIVE_PART_BYTES))) ? true : null), what)
   if (!first) return false
   try {
     for (let off = NATIVE_PART_BYTES; off < data.length; off += NATIVE_PART_BYTES) {
-      await client.writeFileNative(id, tmp, data.subarray(off, off + NATIVE_PART_BYTES), { append: true })
+      // `false` means the file API went away mid-file: the part was not written, so never rename a short file into place.
+      if (!(await client.writeFileNative(id, tmp, data.subarray(off, off + NATIVE_PART_BYTES), { append: true }))) {
+        throw new UnoError(`Uno file API stopped answering while writing ${path}; nothing was replaced`, 503, 'FILES_UNAVAILABLE')
+      }
     }
     await runOrThrow(run, sandbox, `mv -f "${escapeShellArg(tmp)}" "${escapeShellArg(path)}"`, what)
   } catch (err) {
@@ -737,7 +798,9 @@ async function writeFileShell(run: FsRunCommand, sandbox: UnoSandbox, path: stri
   const q = escapeShellArg(path)
   const tmp = escapeShellArg(`${path}.computesdk-${crypto.randomUUID().slice(0, 8)}.tmp`)
   // Raw bytes per command: what fits in the 64 KiB command limit next to the paths, as whole base64 groups.
-  const room = MAX_COMMAND_BYTES - 512 - 3 * Buffer.byteLength(q) - 3 * Buffer.byteLength(tmp)
+  // Root's wrapper repeats the names of the sandbox's variables.
+  const wrapper = sandbox.asRoot ? 512 + 2 * Buffer.byteLength(Object.keys(sandbox.envs ?? {}).join('=$"" ')) : 0
+  const room = MAX_COMMAND_BYTES - 512 - wrapper - 3 * Buffer.byteLength(q) - 3 * Buffer.byteLength(tmp)
   const chunk = Math.max(3, Math.floor((room * 3) / 4 / 3) * 3)
   const parts = Math.max(1, Math.ceil(data.length / chunk))
   try {

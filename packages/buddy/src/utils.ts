@@ -9,73 +9,40 @@
  * façade's `Command`, `FileSystem` and snapshot helpers are used as-is.
  */
 
-import { API_URLS, BuddyApiClient, FileSystem } from '@buddy-works/sandbox-sdk';
+import { BuddyApiClient, FileSystem } from '@buddy-works/sandbox-sdk';
+import {
+  PROVIDER,
+  apiUrlForRegion,
+  type BuddyConfig,
+  type BuddyPort,
+  type BuddyPortInput,
+  type BuddyRegion,
+  type BuddyResources,
+  type BuddyTunnelType,
+} from './metadata.js';
 
-export const PROVIDER = 'buddy' as const;
+export {
+  PROVIDER,
+  apiUrlForRegion,
+  type BuddyConfig,
+  type BuddyPort,
+  type BuddyPortInput,
+  type BuddyRegion,
+  type BuddyResources,
+  type BuddyTunnelType,
+};
+
 export const DEFAULT_OS = 'ubuntu:24.04';
 export const DEFAULT_REGION: BuddyRegion = 'US';
-/** Buddy stops a sandbox after this many ms of life unless overridden. */
+/** Buddy stops a sandbox after this many ms without activity unless overridden. */
 export const DEFAULT_TIMEOUT_MS = 3_600_000;
 /** Working directory of the default `buddy` user — relative paths resolve here. */
 export const SANDBOX_HOME = '/buddy';
 
-/**
- * Buddy installation, in the spelling its tunnel API uses. Each installation is
- * a separate deployment with its own API host, workspaces and tokens — `US` is
- * not a placement hint within one API.
- */
-export type BuddyRegion = 'US' | 'EU';
-
 /** Interpreter Buddy runs a command with. `BASH` is the default. */
 export type BuddyCommandRuntime = 'BASH' | 'JAVASCRIPT' | 'TYPESCRIPT' | 'PYTHON';
 
-/** Tunnel protocol. Only `HTTP` yields a public `endpoint_url`. */
-export type BuddyTunnelType = 'HTTP' | 'TLS' | 'TCP' | 'SSH';
-
-/**
- * Buddy resource preset, `"{vCPU}x{RAM in GB}"`. RAM is always 2 GB per vCPU.
- */
-export type BuddyResources =
-  | '1x2' | '2x4' | '3x6' | '4x8' | '5x10' | '6x12'
-  | '7x14' | '8x16' | '9x18' | '10x20' | '11x22' | '12x24';
-
 export const MAX_CPU = 12;
-
-/** A port to expose publicly. A bare number means `{ port, type: 'HTTP' }`. */
-export interface BuddyPort {
-  port: number;
-  /** Tunnel name. Becomes the first label of the public hostname. */
-  name?: string;
-  type?: BuddyTunnelType;
-  region?: BuddyRegion;
-}
-
-export type BuddyPortInput = number | BuddyPort;
-
-export interface BuddyConfig {
-  /** API token with the `SANDBOX_MANAGE` scope. Falls back to `BUDDY_TOKEN`. */
-  token?: string;
-  /** Workspace domain. Falls back to `BUDDY_WORKSPACE`. */
-  workspace?: string;
-  /** Project the sandboxes belong to. Falls back to `BUDDY_PROJECT`. */
-  project?: string;
-  /** Base OS image — `'ubuntu:24.04'` (default) or `'ubuntu:22.04'`. */
-  os?: string;
-  /** Resource preset. Buddy's own default applies when omitted. */
-  resources?: BuddyResources;
-  /**
-   * Buddy installation to use. Selects both the API host and where tunnels
-   * terminate. Defaults to `'US'`. A token is only valid on its own
-   * installation.
-   */
-  region?: BuddyRegion;
-  /** Sandbox lifetime in milliseconds, after which Buddy stops it. */
-  timeout?: number;
-  /** Ports to expose on every sandbox this provider creates. */
-  ports?: BuddyPortInput[];
-  /** API base URL. Overrides `region` — set it for on-premise installations. */
-  apiUrl?: string;
-}
 
 /** Config after env-var fallbacks and validation — what the methods receive. */
 export interface ResolvedBuddyConfig {
@@ -85,6 +52,7 @@ export interface ResolvedBuddyConfig {
   os: string;
   resources?: BuddyResources;
   region: BuddyRegion;
+  /** Buddy's inactivity stop, in ms (`idleTimeout`, else the deprecated `timeout`). */
   timeout: number;
   ports?: BuddyPortInput[];
   apiUrl: string;
@@ -93,11 +61,6 @@ export interface ResolvedBuddyConfig {
 const SETUP_HINT =
   'Create a token with the SANDBOX_MANAGE scope at ' +
   'https://app.buddy.works/my-id/tokens';
-
-/** The SDK's API host table is keyed by the same region names we use. */
-export function apiUrlForRegion(region: BuddyRegion): string {
-  return API_URLS[region];
-}
 
 /**
  * One resolved config per config object handed to `buddy()`. The provider
@@ -172,7 +135,7 @@ function buildConfig(config: BuddyConfig): ResolvedBuddyConfig {
     os: config.os ?? DEFAULT_OS,
     resources: config.resources,
     region,
-    timeout: config.timeout ?? DEFAULT_TIMEOUT_MS,
+    timeout: config.idleTimeout ?? config.timeout ?? DEFAULT_TIMEOUT_MS,
     ports: config.ports,
     apiUrl: (config.apiUrl ?? apiUrlForRegion(region)).replace(/\/+$/, ''),
   };

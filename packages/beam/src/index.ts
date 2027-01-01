@@ -7,8 +7,12 @@
  */
 
 import beamClient, { Sandbox, SandboxInstance, beamOpts, Image, Volume as BeamVolume } from '@beamcloud/beam-js';
-import { defineProvider, escapeShellArg, InstanceSizeError, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import type { InstanceSizeProfile, InstanceSizeSupport } from '@computesdk/provider';
+import { defineProvider, lifetimeSeconds, escapeShellArg, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
+import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_MEMORY_MIB, DEFAULT_REQUEST_TIMEOUT_MS, beamSnapshotCapabilities, beamDocker } from './metadata';
+import type { BeamConfig } from './metadata';
+
+export { beamMetadata } from './metadata';
+export type { BeamConfig } from './metadata';
 import type {
   CommandResult,
   InstanceInfo,
@@ -18,13 +22,6 @@ import type {
 } from 'computesdk';
 
 type RunCommandFn = (sandbox: SandboxInstance, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
-
-export interface BeamConfig {
-  token?: string;
-  workspaceId?: string;
-  gatewayUrl?: string;
-  timeout?: number;
-}
 
 interface BeamOptsSnapshot {
   token: string;
@@ -42,7 +39,8 @@ function resolveBeamOpts(config: BeamConfig): BeamOptsSnapshot {
     // beamOpts.gatewayUrl/timeout are not the fallbacks: an earlier
     // configuration's custom values must not carry into the next one.
     gatewayUrl: config.gatewayUrl || 'https://app.beam.cloud',
-    timeout: config.timeout || 30000,
+    // HTTP request timeout only; `config.timeout` is the sandbox lifetime.
+    timeout: config.requestTimeout || DEFAULT_REQUEST_TIMEOUT_MS,
   };
 }
 
@@ -77,6 +75,9 @@ const beamGate = createConfigGate();
 /** Stamps created/connected instances so their instance ops re-enter the gate under their own config. */
 const beamStamp = createConfigStamp<BeamConfig>();
 
+/** The keep-warm (ms) each sandbox this process created or restored was given, for `getInfo().timeout`. */
+const keepWarmMs = new WeakMap<SandboxInstance, number>();
+
 function beamKey(config: BeamConfig): string {
   return JSON.stringify(resolveBeamOpts(config));
 }
@@ -106,6 +107,12 @@ function withBeamInstance<T>(sandbox: SandboxInstance, fn: () => Promise<T>): Pr
  * Fill it from the passwd entry of the running user when it is unset.
  */
 const HOME_PRELUDE = `[ -n "$HOME" ] || HOME=$(awk -F: -v u="$(id -u 2>/dev/null)" '$3==u{print $6;exit}' /etc/passwd 2>/dev/null); export HOME="\${HOME:-/}"`;
+
+/** A relative `path` under the configured `workdir`; without one, Beam resolves it. */
+function inWorkdir(sandbox: SandboxInstance, path: string): string {
+  const workdir = beamStamp.config(sandbox)?.workdir;
+  return workdir && !path.startsWith('/') ? `${workdir}/${path}` : path;
+}
 
 function shellEscape(arg: string): string {
   if (arg === '') return "''";
@@ -188,41 +195,12 @@ function getCachedSandbox(cacheKey: string, sandboxConfig: any): Sandbox {
   return sandbox;
 }
 
-/**
- * The file upload/download routes carry the whole file base64-encoded in one
- * gateway message, which the gateway caps at 16 MiB. Larger files move in
- * parts below that cap and are joined or split inside the sandbox.
- */
-const FILE_CHUNK_BYTES = 8 * 1024 * 1024;
-
 async function execOrThrow(sandbox: SandboxInstance, script: string, what: string): Promise<void> {
   const proc = await sandbox.exec(['sh', '-c', script]);
   await proc.wait();
   if (proc.exitCode) {
     const stderr = await proc.stderr.read().catch(() => '');
     throw new Error(`${what} failed (exit ${proc.exitCode})${stderr ? `: ${stderr}` : ''}`);
-  }
-}
-
-async function writeLargeText(sandbox: SandboxInstance, path: string, content: string): Promise<void> {
-  const bytes = Buffer.from(content, 'utf8');
-  if (bytes.length <= FILE_CHUNK_BYTES) {
-    await sandbox.fs.writeText(path, content);
-    return;
-  }
-  const prefix = `${path}.computesdk-part-${Date.now().toString(36)}`;
-  const parts: string[] = [];
-  try {
-    for (let offset = 0, i = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES, i++) {
-      const part = `${prefix}-${String(i).padStart(6, '0')}`;
-      parts.push(part);
-      await sandbox.fs.writeBytes(part, bytes.subarray(offset, offset + FILE_CHUNK_BYTES));
-    }
-    await execOrThrow(sandbox, `cat ${parts.map(shellEscape).join(' ')} > ${shellEscape(path)}`, 'joining file parts');
-  } finally {
-    if (parts.length) {
-      await execOrThrow(sandbox, `rm -f ${parts.map(shellEscape).join(' ')}`, 'removing file parts').catch(() => {});
-    }
   }
 }
 
@@ -283,44 +261,10 @@ async function readLargeText(sandbox: SandboxInstance, path: string, resolveLink
   }
 }
 
-/** Beam's Shared CPU tier caps a workload at 8 vCPU / 16 GiB (docs.beam.cloud pricing-and-billing). */
-const SHARED_TIER_MAX_VCPUS = 8;
-const SHARED_TIER_MAX_MEMORY_MIB = 16384;
-
-function isSet(value: unknown): boolean {
-  return value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && value.length === 0);
-}
-
-/**
- * Beam sandboxes take arbitrary `cpu` (cores; beam-js accepts 0.1–64) and
- * `memory` (MiB) on the default Performance tier, so each standard size maps
- * to its exact profile.
- */
-function resolveBeamSize(_config: BeamConfig, profile: InstanceSizeProfile, options?: CreateInstanceOptions): InstanceSizeSupport {
-  const native = (options ?? {}) as Record<string, unknown>;
-  if (native.cpu !== undefined || native.memory !== undefined) {
-    throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Beam cpu/memory fields');
-  }
-  if (native.snapshotId || native.sandboxId) {
-    return { status: 'unsupported', reason: 'A Beam snapshot restore or sandbox attach keeps the source resources; standard sizes apply to new sandboxes only.' };
-  }
-  if (isSet(native.gpu) || isSet(native.gpuCount) || isSet(native.pool)) {
-    return { status: 'unknown', reason: 'Beam does not list CPU/RAM limits for GPU or compute-pool placement.' };
-  }
-  if (native.cpuTier === 'shared' && (profile.vcpus > SHARED_TIER_MAX_VCPUS || profile.memoryMiB > SHARED_TIER_MAX_MEMORY_MIB)) {
-    return { status: 'unsupported', reason: `Beam's Shared CPU tier is limited to ${SHARED_TIER_MAX_VCPUS} vCPU / ${SHARED_TIER_MAX_MEMORY_MIB} MiB.` };
-  }
-  return { status: 'supported', nativeOptions: { cpu: profile.vcpus, memory: profile.memoryMiB } };
-}
-
 export const beam = defineProvider<SandboxInstance, BeamConfig>({
   name: 'beam',
-  regions: {
-    support: (_config, options) => options?.pool === undefined
-      ? { placement: 'fixed', regions: { us: ['us'] } }
-      : { placement: 'unknown', regions: {}, reason: 'A Beam compute pool has its own placement.' },
-  },
-  sizes: resolveBeamSize,
+  regions: beamRegions,
+  sizes: beamSizes,
   methods: {
     instances: {
       create: async (config: BeamConfig, options?: CreateInstanceOptions) =>
@@ -362,8 +306,18 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
 
           // A Beam snapshot is a memory + filesystem checkpoint; restoring it
           // boots a new sandbox from the checkpoint, not from an image.
+          // createFromSnapshot takes no keep-warm, so the restored sandbox
+          // gets its lifetime through updateTtl straight after.
+          const lifetimeMs = optTimeout ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_KEEP_WARM_SECONDS * 1000);
           if (snapshotId) {
             const restored = await Sandbox.createFromSnapshot(snapshotId);
+            try {
+              await restored.updateTtl(lifetimeSeconds(lifetimeMs));
+            } catch (error) {
+              await Sandbox.terminate(restored.containerId).catch(() => {});
+              throw error;
+            }
+            keepWarmMs.set(restored, lifetimeSeconds(lifetimeMs) * 1000);
             sandboxReadiness.set(restored, Promise.resolve());
             return { instance: beamStamp.stamp(restored, config), instanceId: restored.containerId };
           }
@@ -374,12 +328,14 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
 
           const sandboxConfig: any = {
             name: sandboxName,
-            keepWarmSeconds: 300,
             ...providerOptions,
           };
-
-          const timeout = optTimeout ?? config.timeout;
-          if (timeout) sandboxConfig.keepWarmSeconds = Math.ceil(timeout / 1000);
+          sandboxConfig.memory ??= DEFAULT_MEMORY_MIB;
+          // A create `timeout` wins; a native `keepWarmSeconds` (e.g. -1, never
+          // time out) is used only when create sets no timeout.
+          if (optTimeout !== undefined || typeof sandboxConfig.keepWarmSeconds !== 'number') {
+            sandboxConfig.keepWarmSeconds = lifetimeSeconds(lifetimeMs);
+          }
 
           if (runtime === 'node' && !sandboxConfig.image) {
             // Full image, not -slim: sandboxes are expected to run tooling
@@ -421,17 +377,18 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           cacheKey = sandboxCacheKey(sandboxConfig);
           const sandbox = getCachedSandbox(cacheKey, sandboxConfig);
           const instance = await sandbox.create({ waitForReady: false });
+          keepWarmMs.set(instance, Math.max(0, sandboxConfig.keepWarmSeconds * 1000));
           return { instance: beamStamp.stamp(instance, config), instanceId: instance.containerId };
         } catch (error) {
           if (cacheKey) sandboxCache.delete(cacheKey);
           if (error instanceof Error && (error.message.includes('unauthorized') || error.message.includes('401'))) {
-            throw new Error(
+            throw Object.assign(new Error(
               `Beam authentication failed. Please check your BEAM_TOKEN environment variable. Get your token from https://app.beam.cloud`
-            );
+            ), { cause: error });
           }
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Beam sandbox: ${error instanceof Error ? error.message : String(error)}`
-          );
+          ), { cause: error });
         }
         }),
 
@@ -463,7 +420,9 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           let fullCommand = command;
           const setup: string[] = [];
           for (const [k, v] of Object.entries(options?.env ?? {})) setup.push(`export ${k}="${escapeShellArg(String(v))}"`);
-          if (options?.cwd) setup.push(`cd "${escapeShellArg(options.cwd)}" || exit 1`);
+          for (const dir of [beamStamp.config(sandbox)?.workdir, options?.cwd]) {
+            if (dir) setup.push(`cd "${escapeShellArg(dir)}" || exit 1`);
+          }
           if (setup.length) fullCommand = `${setup.join('; ')}\n${fullCommand}`;
           if (options?.background) fullCommand = `nohup sh -c ${shellEscape(fullCommand)} > /dev/null 2>&1 &`;
           fullCommand = `${HOME_PRELUDE}; ${fullCommand}`;
@@ -499,7 +458,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
             : stderrStr || '';
           return { stdout: stdoutStr || '', stderr, exitCode: timedOut ? 124 : (proc.exitCode || 0), durationMs: Date.now() - startTime };
         } catch (error) {
-          return { stdout: '', stderr: error instanceof Error ? error.message : String(error), exitCode: 127, durationMs: Date.now() - startTime };
+          throw Object.assign(new Error(`Beam runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
         }),
 
@@ -524,10 +483,21 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           provider: 'beam',
           status: 'running',
           createdAt: new Date(),
-          timeout: 300000,
+          // The keep-warm this process gave it; 0 when unknown (reached through
+          // getById) or never timing out.
+          timeout: keepWarmMs.get(sandbox) ?? 0,
           metadata: { containerId: sandbox.containerId, runtime },
         };
       },
+
+      // Beam ends a sandbox when its keep-warm runs out; -1 never times out and no cap is published (see metadata.ts).
+      lifetime: beamLifetime,
+      commandLimit: beamCommandLimit,
+      docker: beamDocker,
+      // No extendLifetime: `updateTtl(ttl)` sets "the number of seconds to keep the sandbox alive" from now
+      // (beam-js dist/lib/resources/abstraction/sandbox.d.ts), and beam-js has no call that reads a sandbox's
+      // keep-warm, deadline or start time (`Sandbox.connect` returns only the container and stub ids), so the
+      // current deadline can't be moved `ms` later, nor a `-1` (never times out) sandbox told apart.
 
       getUrl: async (sandbox: SandboxInstance, options: { port: number; protocol?: string }): Promise<string> =>
         withBeamInstance(sandbox, async () => {
@@ -544,7 +514,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           withBeamInstance(sandbox, async () => {
             await ensureSandboxReady(sandbox);
             try {
-              return await readLargeText(sandbox, path);
+              return await readLargeText(sandbox, inWorkdir(sandbox, path));
             } catch (error) {
               throw new Error(`Failed to read file ${path}: ${error instanceof Error ? error.message : String(error)}`);
             }
@@ -553,7 +523,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
           withBeamInstance(sandbox, async () => {
             await ensureSandboxReady(sandbox);
             try {
-              await writeLargeText(sandbox, path, content);
+              await sandbox.fs.writeText(inWorkdir(sandbox, path), content);
             } catch (error) {
               throw new Error(`Failed to write file ${path}: ${error instanceof Error ? error.message : String(error)}`);
             }
@@ -565,7 +535,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
         readdir: async (sandbox: SandboxInstance, path: string, _runCommand: RunCommandFn): Promise<FileEntry[]> =>
           withBeamInstance(sandbox, async () => {
             await ensureSandboxReady(sandbox);
-            const files = await sandbox.fs.listFiles(path);
+            const files = await sandbox.fs.listFiles(inWorkdir(sandbox, path));
             return files.map((file: any) => ({
             name: file.name,
             type: file.isDir ? 'directory' as const : 'file' as const,
@@ -587,11 +557,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
     },
 
     snapshot: {
-      // snapshot-memory checkpoints memory and filesystem; the checkpoint id
-      // restores through `create({ snapshotId })`. Verified live: running
-      // processes, /tmp, /root, /etc and /opt survive, the source keeps
-      // running, but the /mnt/code mount (the default cwd) is not kept.
-      capabilities: { scope: 'rootfs', path: '/root', memory: true, destroysSource: false },
+      capabilities: beamSnapshotCapabilities,
       create: async (config: BeamConfig, instanceId: string, options?: { name?: string; metadata?: Record<string, string> }) =>
         withBeamConfig(config, async () => {
           try {

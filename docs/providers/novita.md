@@ -112,12 +112,17 @@ interface NovitaConfig {
   timeout?: number;
   /** Template to boot per standard `sizeClass` (xs–lg); defaults to NOVITA_SIZE_TEMPLATES */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
+  /** 'free' or 'paid': declares that tier's maximum lifetime */
+  lifetimePlan?: 'free' | 'paid';
 }
 ```
 
 The provider reads `NOVITA_API_KEY` when `apiKey` is omitted. Set
 `compute.instances.create({ timeout: 600_000 })` to override the default lifetime
 for a sandbox. A command's `runCommand(..., { timeout })` is a separate deadline.
+`instance.extendLifetime(ms)` moves the sandbox's current end time `ms` later. `getExpiresAt()` returns the current deadline, read fresh (`null` when there is none).
+The declared maximum is the free tier's hour; set `lifetimePlan: 'paid'` to
+declare the paid tier's 24 hours. A `timeout` is sent as given either way.
 
 Create from a template with `templateId` or restore a snapshot with `snapshotId`.
 These options are mutually exclusive; omitting both uses Novita's `base` template.

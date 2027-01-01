@@ -599,15 +599,14 @@ describe("regional sandbox endpoint", () => {
       expect(result.stderr).toBe("boom");
     });
 
-    it("should return exitCode 127 with the error when the runner rejects", async () => {
+    it("should throw with the runner's error on cause when the runner rejects", async () => {
       const sandbox = await createRunnerSandbox();
-      runnerSpies.execStream.mockRejectedValueOnce(
-        new Error("runner request failed with 503 runtime_busy")
-      );
+      const rejection = new Error("runner request failed with 503 runtime_busy");
+      runnerSpies.execStream.mockRejectedValueOnce(rejection);
 
-      const result = await sandbox.runCommand("echo hi");
-      expect(result.exitCode).toBe(127);
-      expect(result.stderr).toMatch(/runtime_busy/);
+      const run = sandbox.runCommand("echo hi");
+      await expect(run).rejects.toThrow(/MIOSA runCommand failed: .*runtime_busy/);
+      await expect(run).rejects.toMatchObject({ cause: rejection });
     });
 
     it("should wait for a launching sandbox before streaming the exec", async () => {
@@ -634,14 +633,11 @@ describe("regional sandbox endpoint", () => {
       expect(result.exitCode).toBe(0);
     });
 
-    it("should fail the command when the sandbox is stopping instead of running it", async () => {
+    it("should throw when the sandbox is stopping instead of running it", async () => {
       const sandbox = await createRunnerSandbox();
       runnerSpies.get.mockResolvedValue({ state: "stopping" });
 
-      const result = await sandbox.runCommand("echo hi");
-
-      expect(result.exitCode).toBe(127);
-      expect(result.stderr).toMatch(/stopping/);
+      await expect(sandbox.runCommand("echo hi")).rejects.toThrow(/stopping/);
       expect(runnerSpies.execStream).not.toHaveBeenCalled();
     });
   });
@@ -798,6 +794,9 @@ describe("regional sandbox endpoint", () => {
 
       fetchMock
         .mockResolvedValueOnce(jsonResponse(record))
+        // getById reads the sandbox's egress state (download, then read); a fresh sandbox has none.
+        .mockResolvedValueOnce(jsonResponse({ error: { code: "NOT_FOUND", message: "no file" } }, 404))
+        .mockResolvedValueOnce(jsonResponse({ error: { code: "NOT_FOUND", message: "no file" } }, 404))
         .mockResolvedValueOnce(
           jsonResponse({
             data: { stdout: "ok\n", stderr: "", exit_code: 0 },
@@ -806,7 +805,7 @@ describe("regional sandbox endpoint", () => {
 
       const reattached = await provider.sandbox.getById(created.sandboxId);
       expect(reattached).not.toBeNull();
-      await reattached!.runCommand("echo ok");
+      await expect(reattached!.runCommand("echo ok")).resolves.toMatchObject({ stdout: "ok\n", exitCode: 0 });
 
       expect(runnerSpies.execStream).not.toHaveBeenCalled();
       const [execUrl] = fetchMock.mock.calls.at(-1) as [string];
@@ -1265,6 +1264,135 @@ describe("regional sandbox endpoint", () => {
       ]);
       expect(fetchMock).not.toHaveBeenCalled();
     });
+
+    describe("a command refused while another command runs", () => {
+      // MIOSA refuses an exec that arrives while another command still holds
+      // the sandbox ("another command is executing in this sandbox; retry
+      // shortly"). It happens most in a sandbox's first moments, while a
+      // client's own setup command is still running. Ways sending the command
+      // again could go wrong, each checked here or, for the account API, in
+      // index.test.ts:
+      //  1. The refusal isn't recognised. The runner sends it as
+      //     {"error": {"code", "message"}} and no code is documented for it,
+      //     so its message alone has to be enough, and SANDBOX_BUSY alone too.
+      //  2. A command runs twice. Only this refusal, which comes back before
+      //     the command starts, is sent again. Anything else is thrown after
+      //     one try, as before.
+      //  3. The retry outlives the command. It stops at the command's own
+      //     timeout, and after 30s when the command has none or a longer one.
+      //  4. The retry hammers MIOSA. It waits 250ms, then twice as long each
+      //     time, never more than 2s, and never past the end of the budget.
+      //  5. The last refusal loses its meaning. It's thrown as MIOSA sent it,
+      //     on `cause`.
+      //  6. Each refused try leaves its stream-stall timer running for the
+      //     command's whole budget (2.5 minutes by default).
+      const BUSY_MESSAGE =
+        "another command is executing in this sandbox; retry shortly";
+      const busy = (error: { code?: string; message: string }): RunnerReply => ({
+        status: 409,
+        body: { error },
+      });
+      let execTimes: number[];
+
+      /** A runner sandbox whose nth exec (from 0) gets `answer(n)`. */
+      async function runnerSandbox(answer: (attempt: number) => RunnerReply) {
+        execTimes = [];
+        useRunners((call) => {
+          if (call.method === "POST" && call.path === "/api/v1/sandboxes") {
+            return runnerCreated();
+          }
+          if (call.path.endsWith("/exec/stream")) {
+            execTimes.push(Date.now());
+            return answer(execTimes.length - 1);
+          }
+          return { status: 200, body: {} };
+        });
+        useAccountApi();
+        return miosa({ apiKey: API_KEY }).sandbox.create();
+      }
+
+      const gaps = (times: number[]) =>
+        times.slice(1).map((time, index) => time - times[index]!);
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it.each([
+        ["its message", { message: BUSY_MESSAGE }],
+        [
+          "SANDBOX_BUSY",
+          {
+            code: "SANDBOX_BUSY",
+            message: "Another lifecycle operation is in progress for this sandbox",
+          },
+        ],
+      ])(
+        "should send the command again, once the other command ends, when MIOSA refuses it by %s",
+        async (_by, error) => {
+          const sandbox = await runnerSandbox((attempt) =>
+            attempt < 2 ? busy(error) : runnerExecOk(),
+          );
+
+          const result = await sandbox.runCommand("node -v");
+
+          expect(result).toMatchObject({ stdout: "from-runner\n", exitCode: 0 });
+          expect(execTimes).toHaveLength(3);
+          expect(fetchMock).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([
+        ["a sandbox that isn't running", busy({ code: "SANDBOX_NOT_RUNNING", message: "sandbox is not running" })],
+        ["a runner error", { status: 500, body: { error: { code: "INTERNAL", message: "exec failed" } } }],
+      ])("should send the command once when MIOSA answers %s", async (_what, reply) => {
+        const sandbox = await runnerSandbox(() => reply);
+
+        await expect(sandbox.runCommand("node -v")).rejects.toThrow(
+          /MIOSA runCommand failed/,
+        );
+        expect(execTimes).toHaveLength(1);
+      });
+
+      it("should stop at the command's timeout, waiting 250ms, then twice as long, at most 2s", async () => {
+        const sandbox = await runnerSandbox(() => busy({ message: BUSY_MESSAGE }));
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+
+        const settled = sandbox
+          .runCommand("node -v", { timeout: 6_000 })
+          .then(() => undefined, (error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(5_999);
+        expect(execTimes).toHaveLength(6);
+        await vi.advanceTimersByTimeAsync(1);
+        const error = (await settled) as Error & { cause?: unknown };
+
+        expect(gaps(execTimes)).toEqual([250, 500, 1_000, 2_000, 2_000, 250]);
+        expect(error.message).toBe(`MIOSA runCommand failed: ${BUSY_MESSAGE}`);
+        expect(error.cause).toMatchObject({ status: 409, message: BUSY_MESSAGE });
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it.each([
+        ["no timeout", undefined],
+        ["a longer timeout", 120_000],
+      ])("should stop after 30s for a command with %s", async (_what, timeout) => {
+        const sandbox = await runnerSandbox(() => busy({ message: BUSY_MESSAGE }));
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+
+        let error: unknown;
+        void sandbox
+          .runCommand("node -v", timeout === undefined ? undefined : { timeout })
+          .catch((thrown: unknown) => {
+            error = thrown;
+          });
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(error).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(error).toBeInstanceOf(Error);
+        expect(execTimes.at(-1)! - execTimes[0]!).toBe(30_000);
+      });
+    });
   });
 
   describe("destroying an id this process did not create, with the regional endpoint off", () => {
@@ -1557,9 +1685,9 @@ describe("regional sandbox endpoint", () => {
         await vi.advanceTimersByTimeAsync(60_000);
         const sandbox = await getById;
 
-        const first = sandbox!.runCommand("echo ok");
+        const first = sandbox!.runCommand("echo ok").then(() => null, (e: unknown) => e);
         await vi.advanceTimersByTimeAsync(60_000);
-        const firstResult = await first;
+        const firstError = await first;
         const runnerGetsAfterFirst = runnerSpies.get.mock.calls.length;
 
         const second = sandbox!.runCommand("echo ok");
@@ -1569,7 +1697,7 @@ describe("regional sandbox endpoint", () => {
         // The command fails fast while both endpoints 404 — and because the
         // route was not learned, the retry consults the runner again rather
         // than being pinned to the account API.
-        expect(firstResult.exitCode).toBe(127);
+        expect(firstError).toBeInstanceOf(Error);
         expect(runnerSpies.get.mock.calls.length).toBeGreaterThan(
           runnerGetsAfterFirst,
         );
@@ -1591,9 +1719,7 @@ describe("regional sandbox endpoint", () => {
       const provider = miosa({ apiKey: API_KEY });
 
       const sandbox = await provider.sandbox.getById(id);
-      const result = await sandbox!.runCommand("echo ok");
-
-      expect(result.exitCode).toBe(127);
+      await expect(sandbox!.runCommand("echo ok")).rejects.toThrow(/500 internal_error/);
       expect(
         fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/exec")),
       ).toHaveLength(0);
@@ -1739,10 +1865,7 @@ describe("regional sandbox endpoint", () => {
       const provider = miosa({ apiKey: API_KEY });
 
       const sandbox = await provider.sandbox.create();
-      const result = await sandbox.runCommand("echo ok");
-
-      expect(result.exitCode).toBe(127);
-      expect(result.stderr).toContain("421 misdirected");
+      await expect(sandbox.runCommand("echo ok")).rejects.toThrow(/421 misdirected/);
       expect(
         fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/exec")),
       ).toHaveLength(0);

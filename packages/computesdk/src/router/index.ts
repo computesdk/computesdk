@@ -31,12 +31,16 @@ export {
 export type {
   PlatformApiErrorCode,
   PlatformAuth,
+  PlatformClientOptions,
   PlatformClientErrorCode,
   PlatformErrorEnvelope,
   RequestOpts,
   StoredPlatformAuth,
   StoredPlatformAuthResolver,
 } from './client.js';
+
+export { parseServerTiming } from './timing.js';
+export type { GatewayAddedCall, GatewayProviderOp, GatewayTiming, GatewayTimingEvent, GatewayTimingParts } from './timing.js';
 
 // Sandbox wire types. `CommandResult`/`FileEntry` are the platform wire
 // shapes (commandId, modified as ISO string) — distinct from the SDK
@@ -45,12 +49,18 @@ export type {
   CommandResult as PlatformCommandResult,
   FileEntry as PlatformFileEntry,
   PathView,
+  SandboxConnectionCatalog,
+  SandboxConnectionEntry,
+  SandboxConnectionInput,
   SandboxCost,
   SandboxDetail,
+  SandboxTemplate,
   SandboxProcess,
   SandboxProcessStatus,
   SandboxSnapshot,
   SandboxSummary,
+  SandboxGroupOptions,
+  SandboxGroupView,
   SandboxPlan,
   SandboxPlanRate,
   SandboxPlanResponse,

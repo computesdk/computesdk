@@ -1,5 +1,46 @@
 # @computesdk/anchorbrowser
 
+## 0.2.47
+
+### Patch Changes
+
+- computesdk@4.1.37
+- @computesdk/provider@2.1.43
+
+## 0.2.46
+
+### Patch Changes
+
+- Updated dependencies [9ba7047]
+  - computesdk@4.1.36
+  - @computesdk/provider@2.1.42
+
+## 0.2.45
+
+### Patch Changes
+
+- Updated dependencies [6bbe60d]
+  - computesdk@4.1.35
+  - @computesdk/provider@2.1.41
+
+## 0.2.44
+
+### Patch Changes
+
+- Updated dependencies [30b0f74]
+  - computesdk@4.1.34
+  - @computesdk/provider@2.1.40
+
+## 0.2.43
+
+### Patch Changes
+
+- cd90289: Move the Anchor Browser adapter to `anchorbrowser` 1.0. Sessions, profiles and recordings behave as before. `extension.create` and `extension.delete` now upload and delete extensions through the SDK instead of throwing, and `extension.get` looks the extension up by id.
+
+  `extension.get` returns `null` only when Anchor answers not found, and rethrows every other error.
+
+  `anchorbrowser` 0.x retried failed requests (408, 409, 429, 5xx and connection errors) twice by default. `anchorbrowser` 1.0 does not retry, so these errors now reach the caller. Add your own retry around calls that need one.
+
 ## 0.2.42
 
 ### Patch Changes

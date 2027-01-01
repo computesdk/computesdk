@@ -19,7 +19,7 @@ const subpathAdapters = {
     { id: 'cloud-run', subpath: 'cloud-run', description: 'Run commands in Google Cloud Run Sandboxes.' },
   ],
 };
-const routerIds = { givemeanode: 'sfcompute', tenki: 'luxor' };
+const routerIds = { givemeanode: 'sfcompute' };
 const catalog = readFileSync(join(root, 'docs/providers/README.md'), 'utf8');
 const catalogRows = [...catalog.matchAll(/^\| ([^|]+?) \| `([a-z0-9-]+)` \| `([^|]+)` \|$/gm)];
 if (catalogRows.length === 0) throw new Error('No Router providers found in docs/providers/README.md');

@@ -41,7 +41,7 @@ vi.mock('@daytona/sdk/v2', () => ({
   Sandbox: class {},
 }));
 
-import { daytona } from '../index';
+import { daytona, daytonaMetadata } from '../index';
 
 const GiB = 1024;
 const provider = () => daytona({ apiKey: 'test-key' });
@@ -245,11 +245,18 @@ describe('daytona v2 create options', () => {
     expect(params).not.toHaveProperty('autoArchiveInterval');
   });
 
+  it('treats a config timeout of 0 or less as unset, not a 1 s lifetime', async () => {
+    await daytona({ apiKey: 'test-key', timeout: 0 }).instances.create();
+    await daytona({ apiKey: 'test-key', timeout: -1 }).instances.create();
+    expect(mocks.create.mock.calls[0][1].lifecyclePolicy.timeoutSeconds).toBe(300);
+    expect(mocks.create.mock.calls[1][1].lifecyclePolicy.timeoutSeconds).toBe(300);
+  });
+
   it('pauses a persistent sandbox on idle unless v0 auto-delete was immediate', async () => {
     await provider().instances.create({ autoStopInterval: 5 } as any);
     await provider().instances.create({ autoStopInterval: 5, ephemeral: true } as any);
-    expect(mocks.create.mock.calls[0][1].lifecyclePolicy).toEqual({ idleExpirySeconds: 300, onIdleTimeout: 'pause' });
-    expect(mocks.create.mock.calls[1][1].lifecyclePolicy).toEqual({ idleExpirySeconds: 300, onIdleTimeout: 'delete' });
+    expect(mocks.create.mock.calls[0][1].lifecyclePolicy).toEqual({ timeoutSeconds: 300, idleExpirySeconds: 300, onIdleTimeout: 'pause' });
+    expect(mocks.create.mock.calls[1][1].lifecyclePolicy).toEqual({ timeoutSeconds: 300, idleExpirySeconds: 300, onIdleTimeout: 'delete' });
   });
 
   it('keeps an empty volume list persistent', async () => {
@@ -340,5 +347,53 @@ describe('daytona v2 sandbox calls', () => {
     expect(readText.mock.calls.map((c) => c[0])).toEqual([
       '/home/daytona/notes/a.txt', '/etc/hostname', '/home/daytona/.env', '/home/daytona/b.txt', '/home/shared/c.txt',
     ]);
+  });
+
+  it('declares its lifetime, and the stated plan with lifetimePlan', async () => {
+    expect(provider().instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 86_400_000, maxMsByPlan: { starter: 86_400_000, team: 172_800_000 }, extendable: true });
+    const team = daytona({ apiKey: 'test-key', lifetimePlan: 'team' });
+    expect(team.instances.lifetime).toEqual({ defaultMs: 300_000, maxMs: 172_800_000, extendable: true });
+    expect(daytonaMetadata({ lifetimePlan: 'team' }).sandbox.lifetime).toEqual(team.instances.lifetime);
+    mocks.create.mockResolvedValue({ id: 'sb-test', state: 'started' });
+    await expect(provider().instances.create({ minLifetimeMs: 36 * 3_600_000 } as any)).rejects.toMatchObject({ code: 'insufficient' });
+    await team.instances.create({ minLifetimeMs: 36 * 3_600_000 } as any);
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves timeoutAt ms later, sent as whole seconds from now', async () => {
+    const now = Date.parse('2026-01-01T00:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now });
+    try {
+      const updateLifecyclePolicy = vi.fn().mockResolvedValue({});
+      const handle: any = { id: 'sb-test', state: 'started', updateLifecyclePolicy, lifecyclePolicy: undefined };
+      handle.refreshData = vi.fn(async () => { handle.lifecyclePolicy = { wakeOnRequest: false, timeoutAt: handle.nextTimeoutAt }; });
+      mocks.create.mockResolvedValue(handle);
+      const sandbox: any = await provider().instances.create({} as any);
+      handle.nextTimeoutAt = new Date(now + 300_000).toISOString();
+      await sandbox.extendLifetime(90_500);
+      expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 391 });
+      // Due in 20 hours, extended 1 minute: not shortened to 1 minute.
+      handle.nextTimeoutAt = new Date(now + 20 * 3_600_000).toISOString();
+      await sandbox.extendLifetime(60_000);
+      expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 20 * 3_600 + 60 });
+      // A deadline already passed counts from now.
+      handle.nextTimeoutAt = new Date(now - 10_000).toISOString();
+      await sandbox.extendLifetime(1);
+      expect(updateLifecyclePolicy).toHaveBeenLastCalledWith({ timeoutSeconds: 1 });
+      // getExpiresAt reads the same timeoutAt; extend sends it plus ms, as seconds from now.
+      handle.nextTimeoutAt = new Date(now + 600_000).toISOString();
+      const end = await sandbox.getExpiresAt();
+      expect(end).toEqual(new Date(now + 600_000));
+      await sandbox.extendLifetime(30_000);
+      expect(updateLifecyclePolicy.mock.calls.at(-1)[0].timeoutSeconds * 1000).toBe(end.getTime() + 30_000 - now);
+      // None reported: left as it is.
+      handle.nextTimeoutAt = undefined;
+      expect(await sandbox.getExpiresAt()).toBeNull();
+      updateLifecyclePolicy.mockClear();
+      await sandbox.extendLifetime(60_000);
+      expect(updateLifecyclePolicy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

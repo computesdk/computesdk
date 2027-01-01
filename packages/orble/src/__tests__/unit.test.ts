@@ -60,6 +60,13 @@ describe('orble provider', () => {
     expect(calls[0]).toMatchObject({ method: 'POST', body: { size: 's', keep_awake: true } });
   });
 
+  it('declares an unknown lifetime and sends no TTL or keep_awake for a timeout', async () => {
+    expect(orble(config).instances.lifetime).toEqual({ unknown: true, extendable: false });
+    const calls = mockFetch([{ body: box }]);
+    await orble(config).instances.create({ size: 's', timeout: 72 * 3_600_000 } as any);
+    expect(calls[0].body).toEqual({ size: 's' });
+  });
+
   it('creates a micro box through the native size', async () => {
     const calls = mockFetch([{ body: { ...box, vcpus: 1, mem_mib: 2048 } }]);
     await orble(config).instances.create({ size: 'micro' } as any);

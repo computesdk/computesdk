@@ -117,6 +117,27 @@ describe('lazy sandbox readiness', () => {
     expect(process.wait).toHaveBeenCalledOnce();
   });
 
+  test('throws an exec API failure with the SDK error on cause instead of a fake exit code', async () => {
+    const instance = mockSandbox();
+    const apiError = Object.assign(new Error('Request failed with status code 429'), { response: { status: 429 } });
+    vi.mocked(instance.exec).mockRejectedValueOnce(apiError);
+
+    const sandbox = await beam({ token: 'token', workspaceId: 'workspace' }).sandbox.create();
+    const run = sandbox.runCommand('echo hi');
+    await expect(run).rejects.toThrow(/Beam runCommand failed: Request failed with status code 429/);
+    await expect(run).rejects.toMatchObject({ cause: apiError });
+  });
+
+  test('still returns a nonzero command exit as a result', async () => {
+    const instance = mockSandbox();
+    const process = await instance.exec(['true']);
+    vi.mocked(process.wait).mockImplementation(async () => { process.exitCode = 3; return 3; });
+    vi.mocked(instance.exec).mockResolvedValue(process);
+
+    const sandbox = await beam({ token: 'token', workspaceId: 'workspace' }).sandbox.create();
+    await expect(sandbox.runCommand('exit 3')).resolves.toMatchObject({ exitCode: 3 });
+  });
+
   test('fills HOME for commands because the exec gateway starts without it', async () => {
     const instance = mockSandbox();
     const sandbox = await beam({ token: 'token', workspaceId: 'workspace' }).sandbox.create();
@@ -127,6 +148,30 @@ describe('lazy sandbox readiness', () => {
     const script = (argv as string[])[2];
     expect(script).toMatch(/^\[ -n "\$HOME" \] \|\| HOME=.*\/etc\/passwd.*export HOME=/);
     expect(script).toMatch(/; nohup sh -c '.*export FOO="bar"\necho "\$HOME"' > \/dev\/null 2>&1 &$/s);
+  });
+
+  test('starts commands and relative file paths in the configured workdir, and leaves both alone without one', async () => {
+    const instance = mockSandbox();
+    vi.spyOn(Sandbox, 'connect').mockResolvedValue(instance);
+    const script = () => vi.mocked(instance.exec).mock.lastCall![0][2];
+
+    const plain = await beam({ token: 'token', workspaceId: 'workspace' }).sandbox.create();
+    await plain.runCommand('pwd');
+    expect(script()).not.toContain('cd ');
+    await plain.filesystem.writeFile('app.js', '1');
+    expect(instance.fs.writeText).toHaveBeenLastCalledWith('app.js', '1');
+
+    const sandbox = await beam({ token: 'token', workspaceId: 'workspace', workdir: '/root' }).sandbox.create();
+    await sandbox.runCommand('pwd');
+    expect(script()).toContain('cd "/root" || exit 1\npwd');
+    await sandbox.runCommand('pwd', { cwd: 'app' });
+    expect(script()).toContain('cd "/root" || exit 1; cd "app" || exit 1\npwd');
+    await sandbox.filesystem.writeFile('app.js', '1');
+    expect(instance.fs.writeText).toHaveBeenLastCalledWith('/root/app.js', '1');
+    await sandbox.filesystem.readFile('app.js');
+    expect(instance.fs.readText).toHaveBeenLastCalledWith('/root/app.js');
+    await sandbox.filesystem.readdir('/tmp');
+    expect(instance.fs.listFiles).toHaveBeenLastCalledWith('/tmp');
   });
 
   test('writes and reads files through the native fs API instead of shell arguments', async () => {
@@ -233,6 +278,16 @@ describe('lazy sandbox readiness', () => {
     const create = vi.mocked(Sandbox.prototype.create);
     expect(create).toHaveBeenCalledTimes(2);
     expect(create.mock.instances[0]).toBe(create.mock.instances[1]);
+  });
+
+  test.each([
+    [{}, undefined],
+    [{ useVm: true }, true],
+  ])('creates %j with useVm %s', async (options, useVm) => {
+    mockSandbox();
+    await beam({ token: 'token', workspaceId: 'workspace' }).sandbox.create({ name: `vm-${JSON.stringify(options)}`, ...options } as any);
+    const builder = vi.mocked(Sandbox.prototype.create).mock.instances[0] as unknown as Sandbox;
+    expect(builder.stub.config.useVm).toBe(useVm);
   });
 
   test('uses the supported Node 24 image by default', async () => {

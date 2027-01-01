@@ -1,17 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-export interface HeavenConfig {
-  /** Heaven API key; falls back to the HEAVEN_API_KEY environment variable. */
-  apiKey?: string;
-  /** Heaven's domain; falls back to HEAVEN_DOMAIN, then `heaven.dev`. */
-  domain?: string;
-  /** Pool new Computers are created in; falls back to HEAVEN_POOL. Needed when the key reaches several pools. */
-  pool?: string;
-  /** Organization, for a credential that belongs to several; falls back to HEAVEN_ORGANIZATION. An API key has one and needs none. */
-  organization?: string;
-  /** How long `create` waits for a Computer to be running, in ms (default 300000). */
-  createTimeoutMs?: number;
-}
+import type { HeavenConfig } from './metadata';
+export type { HeavenConfig } from './metadata';
 
 /** A Computer this provider holds: its name is its ID in every call. */
 export interface HeavenComputer {

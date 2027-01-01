@@ -18,7 +18,7 @@ import {
   type FirewallSpec,
   type SnapshotData,
 } from 'freestyle';
-import { defineProvider, escapeShellArg, InstanceSizeError } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
 import type {
   CommandResult,
   InstanceInfo,
@@ -26,9 +26,11 @@ import type {
   CreateSnapshotOptions,
   ListSnapshotsOptions,
   FileEntry,
-  InstanceSizeSupport,
   RunCommandOptions,
 } from '@computesdk/provider';
+import { freestyleCommandLimit, freestyleLifetime, freestyleSizes, freestylePauseCapabilities, freestyleSnapshotCapabilities } from './metadata';
+
+export { freestyleMetadata, type FreestyleMetadataConfig } from './metadata';
 
 /**
  * Freestyle provider configuration
@@ -86,17 +88,7 @@ const SANDBOX_METADATA_MARKER = 'computesdk';
 /** Slug of the auto-baked runtime snapshot, so it is found and reused across processes. */
 // Versioned so a re-bake picks up the current guest agent (long-running execs).
 const RUNTIME_SNAPSHOT_SLUG = 'computesdk-freestyle-runtime-v2';
-/** What the runtime snapshot boots with; `resize` can only grow from here. */
-const RUNTIME_VCPUS = 4;
-const RUNTIME_MEMORY_MIB = 8192;
-/** The runtime snapshot is baked from the platform default, whose disk is 32 GB (the API counts storage in 1000s). */
-const RUNTIME_DISK_MIB = 32_000;
-/**
- * Freestyle's smallest public Ubuntu snapshot, booted as-is for `md` because
- * resize cannot shrink the runtime snapshot. Same image as the default, with
- * Node.js and Python preinstalled.
- */
-const SM_BASE_SNAPSHOT = { slug: 'freestyle/ubuntu-sm', vcpus: 2, memoryMiB: 4096, diskMiB: 16_000 } as const;
+
 const RUNTIME_NODE_VERSION = 'v22.19.0';
 /** Snapshot list page size; the API pages, so a single call is never the whole account. */
 const SNAPSHOT_PAGE_SIZE = 200;
@@ -345,41 +337,25 @@ function toSnapshot(data: SnapshotData): FreestyleSnapshot {
   };
 }
 
+/** A VM's `ttlSeconds` (ms) and creation time, read fresh; null for a VM with no deadline. */
+async function freestyleTtl(sandbox: Vm): Promise<{ ttlMs: number; created?: number } | null> {
+  const data = await sandbox.data();
+  const ttl = data.ttlSeconds;
+  if (ttl === undefined || ttl === null || ttl < 0) return null;
+  const created = data.createdAt ? Date.parse(data.createdAt) : NaN;
+  return { ttlMs: ttl * 1000, ...(Number.isNaN(created) ? {} : { created }) };
+}
+
 /**
  * Create a Freestyle provider instance.
  */
 export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleSnapshot>({
   name: 'freestyle',
-  sizes: (config, profile, options): InstanceSizeSupport => {
-    if (options?.cpu !== undefined || options?.memory !== undefined) {
-      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Freestyle cpu/memory fields');
-    }
-    if (options?.sandboxId || options?.snapshotId || options?.templateId || config.snapshotId ||
-      (typeof process !== 'undefined' && process.env?.FREESTYLE_SNAPSHOT_ID)) {
-      return { status: 'unsupported', reason: 'The snapshot sets the base size of a Freestyle VM; standard sizes apply to the default runtime snapshot only.' };
-    }
-    if (profile.vcpus === SM_BASE_SNAPSHOT.vcpus && profile.memoryMiB === SM_BASE_SNAPSHOT.memoryMiB) {
-      return {
-        status: 'supported',
-        nativeOptions: { snapshotId: SM_BASE_SNAPSHOT.slug, cpu: profile.vcpus, memory: profile.memoryMiB },
-        resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: SM_BASE_SNAPSHOT.diskMiB },
-      };
-    }
-    if (profile.vcpus < RUNTIME_VCPUS || profile.memoryMiB < RUNTIME_MEMORY_MIB) {
-      return {
-        status: 'unsupported',
-        reason: `Freestyle resize is grow-only and its smallest Ubuntu snapshot is ${SM_BASE_SNAPSHOT.vcpus} vCPU / ${SM_BASE_SNAPSHOT.memoryMiB} MiB; it lists no ${profile.vcpus} vCPU / ${profile.memoryMiB} MiB shape.`,
-      };
-    }
-    // Grown from the runtime snapshot, whose disk is not resized.
-    return {
-      status: 'supported',
-      nativeOptions: { cpu: profile.vcpus, memory: profile.memoryMiB },
-      resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB, diskMiB: RUNTIME_DISK_MIB },
-    };
-  },
+  sizes: freestyleSizes,
   methods: {
     instances: {
+      lifetime: freestyleLifetime,
+      commandLimit: freestyleCommandLimit,
       // ── Collection operations (compute.sandbox.*) ──────────────────────
       create: async (config: FreestyleConfig, options?: CreateInstanceOptions) => {
         const resolved = resolveConfig(config);
@@ -404,6 +380,11 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
             : options?.ephemeral === false || config.persistent
               ? AUTO_DELETE_NEVER
               : AUTO_DELETE_AFTER_STOP_SECS;
+        // `timeout` is the VM's absolute lifetime: `ttlSeconds` deletes it that
+        // long after creation. No timeout: no deadline (see freestyleLifetime).
+        const timeout = options?.timeout;
+        const ttlSeconds = timeout !== undefined ? lifetimeSeconds(timeout) : undefined;
+
         try {
           return await boot(snapshotId);
         } catch (error) {
@@ -416,19 +397,20 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
             error instanceof FreestyleApiError &&
             (error.code === 'UNAUTHORIZED' || (error as { status?: number }).status === 401)
           ) {
-            throw new Error(
+            throw Object.assign(new Error(
               'Freestyle authentication failed. Check your FREESTYLE_API_KEY. Get a key at https://www.freestyle.sh',
-            );
+            ), { cause: error });
           }
-          throw new Error(
+          throw Object.assign(new Error(
             `Failed to create Freestyle sandbox: ${error instanceof Error ? error.message : String(error)}`,
-          );
+          ), { cause: error });
         }
 
         async function boot(snapshot: string) {
           const { vm, vmId } = await client.vms.create({
             snapshotId: snapshot,
             autoDeleteSeconds,
+            ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
             automaticRestart: false,
             idleTimeoutSeconds: config.idleTimeoutSeconds ?? DEFAULT_IDLE_TIMEOUT_SECS,
             // Marker last, so a caller's own metadata can never overwrite it and
@@ -508,12 +490,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
             durationMs: Date.now() - startTime,
           };
         } catch (error) {
-          return {
-            stdout: '',
-            stderr: error instanceof Error ? error.message : String(error),
-            exitCode: 127,
-            durationMs: Date.now() - startTime,
-          };
+          throw Object.assign(new Error(`Freestyle runCommand failed: ${error instanceof Error ? error.message : String(error)}`), { cause: error });
         }
       },
 
@@ -530,9 +507,29 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
           provider: 'freestyle',
           status,
           createdAt: data.createdAt ? new Date(data.createdAt) : new Date(),
-          timeout: (data.idleTimeoutSeconds ?? DEFAULT_IDLE_TIMEOUT_SECS) * 1000,
+          // The VM's deadline (`ttlSeconds`, from creation); 0 when it has none.
+          timeout: typeof data.ttlSeconds === 'number' && data.ttlSeconds > 0 ? data.ttlSeconds * 1000 : 0,
           metadata: { freestyleVmId: sandbox.id, state: data.state, ...(data.metadata ?? {}) },
         };
+      },
+
+      // A VM created with a `timeout` gets
+      // `ttlSeconds`, which this moves; one without has no deadline to move.
+      extendLifetime: async (sandbox: Vm, ms: number) => {
+        const current = await freestyleTtl(sandbox);
+        if (!current) return; // no deadline
+        // `ttlSeconds` counts from creation, not from now (vms/types.d.ts
+        // UpdateVmOptions.ttlSeconds), so it grows by ms; one already passed
+        // counts from now. Without a creation time, ms is added to the ttl.
+        const ageMs = current.created === undefined ? 0 : Date.now() - current.created;
+        await sandbox.update({ ttlSeconds: lifetimeSeconds(Math.max(current.ttlMs, ageMs) + ms) });
+      },
+      // Creation + `ttlSeconds`, read fresh: the deadline extend moves.
+      getExpiresAt: async (sandbox: Vm) => {
+        const current = await freestyleTtl(sandbox);
+        if (!current) return null;
+        if (current.created === undefined) throw new Error(`Freestyle did not report when VM ${sandbox.id} was created, so its deadline is unknown`);
+        return new Date(current.created + current.ttlMs);
       },
 
       getUrl: async (_sandbox: Vm, options: { port: number; protocol?: string }): Promise<string> => {
@@ -573,7 +570,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
         await sandbox.start();
       },
       // Live-checked: files in /tmp and /root and running processes survive.
-      pauseCapabilities: { memory: true },
+      pauseCapabilities: freestylePauseCapabilities,
 
       getInstance: (sandbox: Vm): Vm => sandbox,
     },
@@ -610,10 +607,7 @@ export const freestyle = defineProvider<Vm, FreestyleConfig, unknown, FreestyleS
         await client.vms.snapshots.delete(snapshotId);
       },
 
-      // A Freestyle snapshot captures the whole VM, memory and disk, and
-      // leaves the source running. Live-checked: the whole ext4 rootfs (/tmp,
-      // /root) and running processes survive a restore.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: freestyleSnapshotCapabilities,
     },
   },
 });

@@ -3,8 +3,7 @@ name: Provider SDK bump
 # Daily: bumps each adapter's upstream provider SDK to its latest npm release.
 # Caret-compatible bumps open a PR that auto-merges once required checks pass;
 # breaking bumps (new major, or new minor on 0.x) open a draft PR for review.
-# Each PR carries patch changesets, so merging it queues the adapters for the
-# next "Version Packages" release.
+# Merging either PR publishes the changed adapters as patches.
 on:
   schedule:
     - cron: '0 13 * * *'

@@ -1,6 +1,6 @@
 {
   "name": "@computesdk/kubi",
-  "version": "1.0.10",
+  "version": "1.0.14",
   "description": "Kubi provider for ComputeSDK - always-on Linux desktops in their own VM, for AI agents",
   "author": "Kubi",
   "license": "MIT",
@@ -12,6 +12,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.js"
+    },
+    "./metadata": {
+      "types": "./dist/metadata.d.ts",
+      "import": "./dist/metadata.mjs",
+      "require": "./dist/metadata.js"
     }
   },
   "files": [
