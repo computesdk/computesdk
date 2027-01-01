@@ -344,6 +344,11 @@ export const daytonaV0 = defineProvider<DaytonaV0Sandbox, DaytonaV0Config>({
       // Container sandboxes reject the memory-preserving `pause()`, so pause
       // is a stop: the rootfs survives, running processes do not.
       pause: async (sandbox: DaytonaV0Sandbox): Promise<void> => {
+        // Daytona deletes an ephemeral sandbox (autoDeleteInterval 0) when it stops,
+        // and every GPU sandbox is ephemeral, so a stop here would destroy it.
+        if (sandbox.autoDeleteInterval === 0 || (sandbox.gpu ?? 0) > 0) {
+          throw new Error('Daytona v0 cannot pause an ephemeral sandbox (every GPU sandbox is one): stopping it deletes it. Destroy it instead, or keep it running.');
+        }
         await sandbox.stop(LIFECYCLE_TIMEOUT_S);
       },
       resume: async (sandbox: DaytonaV0Sandbox): Promise<void> => {

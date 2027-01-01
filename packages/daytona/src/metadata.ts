@@ -281,12 +281,18 @@ const DAYTONA_V0_GPU_TYPES: Readonly<Partial<Record<GpuModel, string>>> = {
  * free, and need Tier 2 or higher (an account limit, left to Daytona's error).
  * `resources` applies only to image-based creates, so a snapshot or template
  * can't take a GPU request, and a create with no image boots `sizeImage`.
+ * Daytona runs GPU sandboxes only as ephemeral: its API answers 400 "GPU
+ * sandboxes must be ephemeral; set autoDeleteInterval to 0" otherwise, so every
+ * GPU create sends `autoDeleteInterval: 0` and the sandbox is deleted when it stops.
  */
 export const daytonaV0Gpus: InstanceGpuResolver<DaytonaV0Config> = {
   support: (_config, options) => {
     const native = options as Record<string, unknown> | undefined;
     if (options?.templateId !== undefined || options?.snapshotId !== undefined || native?.snapshot !== undefined) {
       return { offerings: [], reason: 'A Daytona snapshot fixes its resources; drop templateId/snapshotId/snapshot to boot a GPU from an image.' };
+    }
+    if (native?.ephemeral === false) {
+      return { offerings: [], reason: 'Daytona runs GPU sandboxes only as ephemeral (deleted when they stop); drop ephemeral: false.' };
     }
     const host = { kind: 'independent', maxVcpusPerGpu: 16, maxMemoryMiBPerGpu: 192 * 1024 } as const;
     return {
@@ -299,6 +305,9 @@ export const daytonaV0Gpus: InstanceGpuResolver<DaytonaV0Config> = {
   nativeOptions: (offering, count, config, options) => ({
     ...((options as Record<string, unknown> | undefined)?.image === undefined && { image: config.sizeImage ?? 'node:22' }),
     resources: { gpu: count, gpuType: DAYTONA_V0_GPU_TYPES[offering.model]! },
+    // Daytona refuses a GPU sandbox that isn't ephemeral (400 "GPU sandboxes must be
+    // ephemeral; set autoDeleteInterval to 0"). A caller's non-zero interval conflicts.
+    autoDeleteInterval: 0,
     ...(offering.preemptible === true && { spot: true }),
   }),
 };
