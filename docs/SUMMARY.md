@@ -115,6 +115,7 @@
   * [PC Place](providers/pcplace.md)
   * [Pethost](providers/pethost.md)
   * [Platinum](providers/platinum.md)
+  * [Prime Intellect](providers/prime-intellect.md)
   * [Promigence](providers/promigence.md)
   * [Quilt](providers/quilt.md)
   * [Railway](providers/railway.md)
