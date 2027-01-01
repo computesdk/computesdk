@@ -43,9 +43,9 @@ const commandCalls = (calls: Array<{ url: string; body: any }>) => calls.filter(
 describe('namespace macOS', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it('declares Linux and macOS, the same in metadata and the adapter', () => {
-    expect(namespace({ token: 't' }).os.list()).toEqual(['linux', 'macos']);
-    expect(namespaceMetadata().os.list()).toEqual(['linux', 'macos']);
+  it('declares Linux, macOS and Windows, the same in metadata and the adapter', () => {
+    expect(namespace({ token: 't' }).os.list()).toEqual(['linux', 'macos', 'windows']);
+    expect(namespaceMetadata().os.list()).toEqual(['linux', 'macos', 'windows']);
   });
 
   it('creates a bare Mac: no container, Apple silicon, the 6x14 default shape, labelled macOS', async () => {

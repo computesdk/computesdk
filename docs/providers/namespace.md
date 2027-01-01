@@ -72,6 +72,21 @@ const mac = await compute.sandbox.create({ os: 'macos', sizeClass: 'xl' });
 - `image`, `volumes`, `snapshotVolume`, `snapshotId`, `dockerSockPath` and `containerOptions` belong to the Linux container and are refused on a Mac.
 - Your workspace's plan caps Mac vCPUs running at once and how long an instance may live.
 
+## Windows
+
+`os: 'windows'` boots a bare Windows Server 2022 machine on amd64 (`shape.os: "windows"`), billed at twice the Linux rate. There is no container: commands run on the machine itself as Windows PowerShell 5.1 scripts (`powershell.exe -EncodedCommand`), and `filesystem` works through PowerShell.
+
+```typescript
+const win = await compute.sandbox.create({ os: 'windows', sizeClass: 'lg' });
+await win.runCommand('git --version; $PSVersionTable.PSVersion');
+```
+
+- Sizes map to Namespace's Windows shapes, the smallest in each class: `xs`/`sm` 1x2, `md` 2x4, `lg` 4x8, `xl` 8x16, `2xl` 16x32, `3xl` 32x64. No size boots 4x8.
+- Create-time `envs` are written to `%USERPROFILE%\.computesdk\env.ps1` and dot-sourced before every command; a command's own `env` wins.
+- `image`, `volumes`, `snapshotVolume`, `snapshotId`, `dockerSockPath` and `containerOptions` belong to the Linux container and are refused on Windows.
+- One command, once encoded, must fit a Windows command line (32,767 characters); write a longer script to a file and run that.
+- Windows needs a Team, Business or Business+ plan. Namespace documents Windows instances and PowerShell `RunCommand` examples but not the literal `shape.os` value, so `windows` is unverified until a live run.
+
 ## Snapshots
 
 Snapshots preserve **only** the persistent snapshot volume, not the rootfs or memory. Create the source with `snapshotVolume: true` (provider config or create option), and write state under `/workspace` by default. Snapshot-volume options can set a different mount path. `snapshot.create()` shuts down and destroys the source so the volume generation can be captured (`destroysSource: true`, implicit `source: 'destroyed'`). Restore with `snapshotId`; list/delete use the volume-backed snapshot identity. Do not expect running processes or files outside the volume to survive.

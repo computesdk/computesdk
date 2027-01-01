@@ -52,9 +52,25 @@ function adapter(os?: InstanceOsResolver<Record<string, unknown>>, name = 'os-te
 }
 
 describe('standard operating systems', () => {
-  it('names linux and macos, frozen', () => {
-    expect(INSTANCE_OS).toEqual(['linux', 'macos']);
+  it('names linux, macos and windows, frozen', () => {
+    expect(INSTANCE_OS).toEqual(['linux', 'macos', 'windows']);
     expect(Object.isFrozen(INSTANCE_OS)).toBe(true);
+  });
+
+  it('refuses windows on an adapter that declares nothing or only Linux and macOS', async () => {
+    expect(createOsManager({}).resolve('windows')).toMatchObject({ status: 'unsupported', provenance: 'default' });
+    const { provider, create } = adapter(macAndLinux as InstanceOsResolver<Record<string, unknown>>);
+    await expect(provider.instances.create({ os: 'windows' })).rejects.toMatchObject({ name: 'InstanceOsError', code: 'unsupported' });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('boots windows on an adapter that declares it, with its native option and no SDK-only os', async () => {
+    const { provider, create } = adapter({ supported: () => ['linux', 'windows'], nativeOptions: (os) => ({ platform: os }) });
+    expect(provider.os.list()).toEqual(['linux', 'windows']);
+    await provider.instances.create({ os: 'windows', name: 'w' });
+    expect(create.mock.calls[0][1]).toMatchObject({ platform: 'windows', name: 'w' });
+    expect(create.mock.calls[0][1]).not.toHaveProperty('os');
+    await expect(provider.instances.create({ os: 'windows', platform: 'linux' } as never)).rejects.toMatchObject({ code: 'conflict' });
   });
 
   it('declares Linux for an adapter that declares nothing', () => {
@@ -74,7 +90,7 @@ describe('standard operating systems', () => {
 
   it('refuses a non-standard OS', () => {
     expect(() => createOsManager({}).resolve('darwin' as InstanceOs)).toThrow(InstanceOsError);
-    expect(() => createOsManager({}).resolve('windows' as InstanceOs)).toThrow(/os: /);
+    expect(() => createOsManager({}).resolve('win32' as InstanceOs)).toThrow(/os: /);
   });
 
   it('refuses a resolver that emits the SDK-only os field', () => {
@@ -197,10 +213,16 @@ describe('hosted platform os', () => {
     return fetcher;
   }
 
-  it('declares both systems as routed', () => {
+  it('declares every standard system as routed', () => {
     const os = platform({ apiKey: 'csdk_test' }).os;
     expect(os.routed).toBe(true);
-    expect(os.list()).toEqual(['linux', 'macos']);
+    expect(os.list()).toEqual(['linux', 'macos', 'windows']);
+  });
+
+  it('forwards os: windows with the configured default size, which Windows takes as Linux does', async () => {
+    const fetcher = stubFetch();
+    await platform({ apiKey: 'csdk_test', defaults: { size: 'large' } }).instances.create({ os: 'windows' } as never);
+    expect(JSON.parse(fetcher.mock.calls[0][1]?.body as string)).toMatchObject({ os: 'windows', size: 'large' });
   });
 
   it('forwards os to the platform', async () => {

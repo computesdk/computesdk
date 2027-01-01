@@ -2,7 +2,8 @@
  * AWS EC2 Provider - Factory-based Implementation
  *
  * Launches one EC2 instance per sandbox from a launch template and runs commands
- * with SSM Run Command (`AWS-RunShellScript`). A plain on-demand launch uses
+ * with SSM Run Command (`AWS-RunShellScript`; on Windows, `os: 'windows'`,
+ * `AWS-RunPowerShellScript`). A plain on-demand launch uses
  * RunInstances; Spot or multi-type/multi-subnet launches use an instant EC2
  * Fleet. Nothing listens on the box: the SSM agent dials out.
  */
@@ -34,19 +35,21 @@ import {
 } from '@aws-sdk/client-ssm';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from '@aws-sdk/types';
-import { defineProvider, escapeShellArg, lifetimeSeconds } from '@computesdk/provider';
+import { defineProvider, escapeShellArg, lifetimeSeconds, powershellScript, psQuote } from '@computesdk/provider';
 import type { CommandResult, CreateInstanceOptions, InstanceInfo, RunCommandOptions } from 'computesdk';
-import { ec2Lifetime, ec2CommandLimit, ec2PauseCapabilities, PROVIDER } from './metadata.js';
-import type { Ec2SpotOptions } from './metadata.js';
+import { EC2_WINDOWS_DEFAULT_IMAGE, ec2Lifetime, ec2CommandLimit, ec2Os, ec2PauseCapabilities, PROVIDER } from './metadata.js';
+import type { Ec2Platform, Ec2SpotOptions, Ec2WindowsOptions } from './metadata.js';
 
-export { ec2Metadata } from './metadata.js';
-export type { Ec2MetadataConfig, Ec2SpotOptions } from './metadata.js';
+export { ec2Metadata, ec2Os, EC2_WINDOWS_DEFAULT_IMAGE } from './metadata.js';
+export type { Ec2MetadataConfig, Ec2Platform, Ec2SpotOptions, Ec2WindowsOptions } from './metadata.js';
 
 export const MANAGED_TAG_KEY = 'computesdk:managed';
 export const SANDBOX_NAME_TAG_KEY = 'computesdk:sandbox-name';
 
 const DEFAULT_LAUNCH_TEMPLATE_VERSION = '$Default';
 const DEFAULT_READY_TIMEOUT_MS = 120_000;
+/** A Windows instance takes minutes before its SSM agent reports Online. */
+const DEFAULT_WINDOWS_READY_TIMEOUT_MS = 900_000;
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const MAX_POLL_INTERVAL_MS = 10_000;
 /** How long GetCommandInvocation may keep answering InvocationDoesNotExist after SendCommand. */
@@ -63,6 +66,8 @@ export const SSM_INLINE_OUTPUT_LIMIT = 24_000;
 export const SSM_INLINE_STDERR_LIMIT = 8_000;
 export const SPILL_MARKER = '__COMPUTESDK_SPILL__';
 const SPILL_DIR = '/tmp/computesdk-ssm';
+/** Windows spill directory; SSM runs as SYSTEM, so `%ProgramData%` rather than a profile's TEMP. */
+const WINDOWS_SPILL_DIR = 'C:\\ProgramData\\computesdk-ssm';
 /** 17,000 bytes base64-encode to 22,668 characters, under the inline limit. */
 const READBACK_CHUNK_BYTES = 17_000;
 const READBACK_CONCURRENCY = 4;
@@ -124,6 +129,8 @@ export interface Ec2Config {
    * to) plugs in here.
    */
   getUrl?: (sandbox: Ec2Sandbox, options: { port: number; protocol?: string }) => Promise<string>;
+  /** How a Windows sandbox (`os: 'windows'`) launches. */
+  windows?: Ec2WindowsOptions;
 }
 
 export type Ec2Lifecycle = 'spot' | 'on-demand';
@@ -136,6 +143,8 @@ export interface Ec2Sandbox {
   availabilityZone?: string;
   subnetId?: string;
   lifecycle: Ec2Lifecycle;
+  /** `windows` for a Windows instance (EC2's `Instance.Platform`): its commands are PowerShell. */
+  platform: Ec2Platform;
   launchTime: Date;
   state: string;
   privateIpAddress?: string;
@@ -317,11 +326,32 @@ export function buildOverrides(config: Ec2Config): FleetLaunchTemplateOverridesR
   );
 }
 
-function launchTemplateSpec(config: Ec2Config): LaunchTemplateSpecification & FleetLaunchTemplateSpecificationRequest {
-  const Version = config.launchTemplateVersion ?? DEFAULT_LAUNCH_TEMPLATE_VERSION;
-  return /^lt-[0-9a-f]+$/.test(config.launchTemplate)
-    ? { LaunchTemplateId: config.launchTemplate, Version }
-    : { LaunchTemplateName: config.launchTemplate, Version };
+/** What a launch for `platform` uses: the launch template, and the AMI that overrides its own, if any. */
+export interface Ec2LaunchPlan {
+  launchTemplate: string;
+  launchTemplateVersion?: string;
+  imageId?: string;
+}
+
+export function launchPlan(config: Ec2Config, platform: Ec2Platform = 'linux'): Ec2LaunchPlan {
+  if (platform !== 'windows') {
+    return { launchTemplate: config.launchTemplate, launchTemplateVersion: config.launchTemplateVersion };
+  }
+  const windows = config.windows ?? {};
+  const ownTemplate = windows.launchTemplate !== undefined;
+  const imageId = windows.imageId ?? (ownTemplate ? undefined : EC2_WINDOWS_DEFAULT_IMAGE);
+  return {
+    launchTemplate: windows.launchTemplate ?? config.launchTemplate,
+    launchTemplateVersion: ownTemplate ? windows.launchTemplateVersion : config.launchTemplateVersion,
+    ...(imageId ? { imageId } : {}),
+  };
+}
+
+function launchTemplateSpec(plan: Ec2LaunchPlan): LaunchTemplateSpecification & FleetLaunchTemplateSpecificationRequest {
+  const Version = plan.launchTemplateVersion ?? DEFAULT_LAUNCH_TEMPLATE_VERSION;
+  return /^lt-[0-9a-f]+$/.test(plan.launchTemplate)
+    ? { LaunchTemplateId: plan.launchTemplate, Version }
+    : { LaunchTemplateName: plan.launchTemplate, Version };
 }
 
 function fleetErrorDetail(error: CreateFleetError): Ec2FleetErrorDetail {
@@ -360,6 +390,7 @@ function sandboxFromEc2(context: Context, instance: Ec2Instance): Ec2Sandbox {
     availabilityZone: instance.Placement?.AvailabilityZone,
     subnetId: instance.SubnetId,
     lifecycle: instance.InstanceLifecycle === 'spot' ? 'spot' : 'on-demand',
+    platform: instance.Platform?.toLowerCase() === 'windows' ? 'windows' : 'linux',
     launchTime: instance.LaunchTime ? new Date(instance.LaunchTime) : new Date(),
     state: instance.State?.Name ?? 'unknown',
     privateIpAddress: instance.PrivateIpAddress,
@@ -397,7 +428,7 @@ function tagSpecifications(options?: CreateInstanceOptions) {
   ];
 }
 
-async function launchWithRunInstances(context: Context, options?: CreateInstanceOptions): Promise<string> {
+async function launchWithRunInstances(context: Context, plan: Ec2LaunchPlan, options?: CreateInstanceOptions): Promise<string> {
   const { config } = context;
   const [instanceType] = instanceTypesOf(config);
   try {
@@ -405,7 +436,8 @@ async function launchWithRunInstances(context: Context, options?: CreateInstance
       ClientToken: randomUUID(),
       MinCount: 1,
       MaxCount: 1,
-      LaunchTemplate: launchTemplateSpec(config),
+      LaunchTemplate: launchTemplateSpec(plan),
+      ...(plan.imageId ? { ImageId: plan.imageId } : {}),
       ...(instanceType ? { InstanceType: instanceType as FleetLaunchTemplateOverridesRequest['InstanceType'] } : {}),
       TagSpecifications: tagSpecifications(options),
     }));
@@ -416,16 +448,18 @@ async function launchWithRunInstances(context: Context, options?: CreateInstance
     const code = errorName(error);
     if (code && CAPACITY_ERROR_CODES.has(code)) {
       const detail = { code, message: (error as Error).message, instanceType };
-      throw new Ec2CapacityError(`No EC2 capacity for ${config.launchTemplate} (${code}).`, [detail]);
+      throw new Ec2CapacityError(`No EC2 capacity for ${plan.launchTemplate} (${code}).`, [detail]);
     }
     throw error;
   }
 }
 
-async function launchWithFleet(context: Context, options?: CreateInstanceOptions): Promise<string> {
+async function launchWithFleet(context: Context, plan: Ec2LaunchPlan, options?: CreateInstanceOptions): Promise<string> {
   const { config } = context;
   const spot = spotOptionsOf(config);
-  const overrides = buildOverrides(config);
+  // A Windows AMI rides every override (a fleet has no top-level ImageId).
+  const base = buildOverrides(config);
+  const overrides = plan.imageId ? (base.length ? base : [{}]).map((o) => ({ ...o, ImageId: plan.imageId })) : base;
   const result = await context.clients.ec2.send(new CreateFleetCommand({
     Type: 'instant',
     ClientToken: randomUUID(),
@@ -437,7 +471,7 @@ async function launchWithFleet(context: Context, options?: CreateInstanceOptions
       },
     } : {}),
     LaunchTemplateConfigs: [{
-      LaunchTemplateSpecification: launchTemplateSpec(config),
+      LaunchTemplateSpecification: launchTemplateSpec(plan),
       ...(overrides.length ? { Overrides: overrides } : {}),
     }],
     TagSpecifications: tagSpecifications(options),
@@ -450,7 +484,7 @@ async function launchWithFleet(context: Context, options?: CreateInstanceOptions
     const codes = [...new Set(errors.map((error) => error.code).filter(Boolean))];
     const summary = codes.length ? codes.join(', ') : 'no error reported';
     if (errors.length === 0 || errors.every((error) => error.code && CAPACITY_ERROR_CODES.has(error.code))) {
-      throw new Ec2CapacityError(`No EC2 ${spot ? 'Spot ' : ''}capacity for ${config.launchTemplate} (${summary}).`, errors);
+      throw new Ec2CapacityError(`No EC2 ${spot ? 'Spot ' : ''}capacity for ${plan.launchTemplate} (${summary}).`, errors);
     }
     throw new Ec2FleetError(`EC2 CreateFleet launched no instance (${summary}).`, errors);
   }
@@ -462,8 +496,16 @@ async function launchWithFleet(context: Context, options?: CreateInstanceOptions
   return instanceId;
 }
 
-function launchInstance(context: Context, options?: CreateInstanceOptions): Promise<string> {
-  return usesFleet(context.config) ? launchWithFleet(context, options) : launchWithRunInstances(context, options);
+function launchInstance(context: Context, plan: Ec2LaunchPlan, options?: CreateInstanceOptions): Promise<string> {
+  return usesFleet(context.config) ? launchWithFleet(context, plan, options) : launchWithRunInstances(context, plan, options);
+}
+
+/** The native `platform` create option (set by `os`), Linux when absent. */
+export function requestedPlatform(options?: CreateInstanceOptions): Ec2Platform {
+  const platform = (options as { platform?: unknown } | undefined)?.platform;
+  if (platform === undefined || platform === 'linux') return 'linux';
+  if (platform === 'windows') return 'windows';
+  throw new Error(`aws-ec2: platform must be "linux" or "windows", not ${JSON.stringify(platform)}.`);
 }
 
 async function waitForSsmOnline(context: Context, instanceId: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
@@ -484,15 +526,22 @@ async function waitForSsmOnline(context: Context, instanceId: string, timeoutMs:
   }
 }
 
+function readyTimeoutFor(config: Ec2Config, platform: Ec2Platform): number {
+  return platform === 'windows'
+    ? config.windows?.readyTimeoutMs ?? DEFAULT_WINDOWS_READY_TIMEOUT_MS
+    : config.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+}
+
 async function createSandbox(config: Ec2Config, options?: CreateInstanceOptions) {
-  validateLaunchConfig(config);
+  const platform = requestedPlatform(options);
+  if (platform !== 'windows' || !config.windows?.launchTemplate) validateLaunchConfig(config);
   const context = contextFor(config);
   options?.signal?.throwIfAborted();
 
-  const instanceId = await launchInstance(context, options);
+  const instanceId = await launchInstance(context, launchPlan(config, platform), options);
   // The create `timeout` is a lifetime, and EC2 has no lifetime field (ec2Lifetime is unbounded): the
   // platform enforces it. Readiness has its own deadline.
-  const timeoutMs = config.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+  const timeoutMs = readyTimeoutFor(config, platform);
   try {
     await waitForSsmOnline(context, instanceId, timeoutMs, options?.signal);
     const described = await describeInstance(context, instanceId);
@@ -536,11 +585,32 @@ export function buildScript(command: string, options?: RunCommandOptions): strin
   return lines.join('\n');
 }
 
+/**
+ * The Windows PowerShell 5.1 script handed to AWS-RunPowerShellScript: the
+ * framework's `powershellScript` (env, cwd, a real exit code, and background
+ * starts that outlive the SSM command's job object).
+ */
+export function buildPowerShellScript(command: string, options?: RunCommandOptions): string {
+  return powershellScript(command, options);
+}
+
 const TERMINAL_STATUSES = new Set(['Success', 'Failed', 'TimedOut', 'Cancelled']);
 
-/** S3 key the SSM agent writes for AWS-RunShellScript output. */
-export function outputS3Key(prefix: string | undefined, commandId: string, instanceId: string, stream: 'stdout' | 'stderr'): string {
-  const base = `${commandId}/${instanceId}/awsrunShellScript/0.awsrunShellScript/${stream}`;
+/** The SSM document that runs a platform's commands. */
+export function ssmDocument(platform: Ec2Platform): 'AWS-RunShellScript' | 'AWS-RunPowerShellScript' {
+  return platform === 'windows' ? 'AWS-RunPowerShellScript' : 'AWS-RunShellScript';
+}
+
+/** S3 key the SSM agent writes for AWS-RunShellScript (on Windows, AWS-RunPowerShellScript) output. */
+export function outputS3Key(
+  prefix: string | undefined,
+  commandId: string,
+  instanceId: string,
+  stream: 'stdout' | 'stderr',
+  platform: Ec2Platform = 'linux',
+): string {
+  const plugin = platform === 'windows' ? 'awsrunPowerShellScript' : 'awsrunShellScript';
+  const base = `${commandId}/${instanceId}/${plugin}/0.${plugin}/${stream}`;
   const trimmed = prefix?.replace(/\/+$/, '');
   return trimmed ? `${trimmed}/${base}` : base;
 }
@@ -594,6 +664,93 @@ export function spillScript(script: string, id: string): string {
   ].join('\n');
 }
 
+/** Where a Windows command's spilled output (and the script that wrote it) lives. */
+function windowsSpillFile(id: string, ext: 'out' | 'err' | 'ps1'): string {
+  return `${WINDOWS_SPILL_DIR}\\${id}.${ext}`;
+}
+
+/**
+ * The Windows `spillScript`. `script` (from `buildPowerShellScript`) runs in a child
+ * PowerShell whose stdout and stderr `cmd.exe` writes to files byte for byte
+ * (PowerShell 5.1's own `>` re-encodes them as UTF-16), with the child's console
+ * set to UTF-8. Small output is printed and the files removed; larger output
+ * stays and only `SPILL_MARKER <stdoutBytes> <stderrBytes>` is printed.
+ */
+export function windowsSpillScript(script: string, id: string): string {
+  const child = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n${script}`;
+  const body = Buffer.from(child, 'utf8').toString('base64');
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$ProgressPreference = 'SilentlyContinue'",
+    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+    `$__d = ${psQuote(WINDOWS_SPILL_DIR)}`,
+    'if (-not (Test-Path -LiteralPath $__d)) {',
+    '  New-Item -ItemType Directory -Path $__d -Force | Out-Null',
+    // Only SYSTEM and Administrators can read spilled output (the POSIX path's chmod 700).
+    '  icacls $__d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null',
+    '}',
+    `$__ps1 = ${psQuote(windowsSpillFile(id, 'ps1'))}; $__out = ${psQuote(windowsSpillFile(id, 'out'))}; $__err = ${psQuote(windowsSpillFile(id, 'err'))}`,
+    // UTF-8 with a BOM: how Windows PowerShell 5.1 knows a .ps1 isn't in the ANSI code page.
+    `[IO.File]::WriteAllText($__ps1, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${body}')), [Text.UTF8Encoding]::new($true))`,
+    "$ErrorActionPreference = 'Continue'",
+    // The spill paths hold no spaces, so cmd.exe needs no quotes inside its own.
+    'cmd.exe /d /c "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $__ps1 >$__out 2>$__err"',
+    '$__rc = $LASTEXITCODE',
+    '$__so = (Get-Item -LiteralPath $__out).Length; $__se = (Get-Item -LiteralPath $__err).Length',
+    `if ($__so -le ${SSM_INLINE_OUTPUT_LIMIT} -and $__se -le ${SSM_INLINE_STDERR_LIMIT}) {`,
+    '  [Console]::Out.Write([IO.File]::ReadAllText($__out)); [Console]::Error.Write([IO.File]::ReadAllText($__err))',
+    '  Remove-Item -LiteralPath $__out, $__err, $__ps1 -Force -ErrorAction SilentlyContinue',
+    '} else {',
+    `  Remove-Item -LiteralPath $__ps1 -Force -ErrorAction SilentlyContinue; [Console]::Out.Write("${SPILL_MARKER} $__so $__se")`,
+    '}',
+    'exit $__rc',
+  ].join('\n');
+}
+
+/** The platform-specific scripts of the spill read-back. */
+interface SpillOps {
+  file(id: string, ext: 'out' | 'err'): string;
+  chunkRead(file: string, offset: number): string;
+  remove(id: string): string;
+  sizes(id: string): string;
+}
+
+const POSIX_SPILL: SpillOps = {
+  file: (id, ext) => `${SPILL_DIR}/${id}.${ext}`,
+  chunkRead: (file, offset) => `tail -c +${offset + 1} ${file} | head -c ${READBACK_CHUNK_BYTES} | base64 | tr -d '\\n'`,
+  remove: (id) => `rm -f ${SPILL_DIR}/${id}.out ${SPILL_DIR}/${id}.err`,
+  sizes: (id) => {
+    const size = (ext: string) => `$(wc -c <${SPILL_DIR}/${id}.${ext} 2>/dev/null | tr -d ' ')`;
+    return `echo "${size('out')} ${size('err')}"`;
+  },
+};
+
+const WINDOWS_SPILL: SpillOps = {
+  file: (id, ext) => windowsSpillFile(id, ext),
+  chunkRead: (file, offset) => [
+    `$f = [IO.File]::OpenRead(${psQuote(file)})`,
+    `try { [void]$f.Seek(${offset}, 'Begin'); $b = New-Object byte[] ${READBACK_CHUNK_BYTES}; $n = 0`,
+    '  while ($n -lt $b.Length) { $r = $f.Read($b, $n, $b.Length - $n); if ($r -le 0) { break }; $n += $r }',
+    '} finally { $f.Close() }',
+    '[Console]::Out.Write([Convert]::ToBase64String($b, 0, $n))',
+  ].join('\n'),
+  remove: (id) => {
+    const files = (['out', 'err', 'ps1'] as const).map((ext) => psQuote(windowsSpillFile(id, ext))).join(', ');
+    return `Remove-Item -LiteralPath ${files} -Force -ErrorAction SilentlyContinue`;
+  },
+  sizes: (id) => {
+    const size = (ext: 'out' | 'err') => {
+      const file = psQuote(windowsSpillFile(id, ext));
+      return `$(if (Test-Path -LiteralPath ${file}) { (Get-Item -LiteralPath ${file}).Length } else { 0 })`;
+    };
+    return `[Console]::Out.Write("${size('out')} ${size('err')}")`;
+  },
+};
+
+function spillOps(sandbox: Ec2Sandbox): SpillOps {
+  return sandbox.platform === 'windows' ? WINDOWS_SPILL : POSIX_SPILL;
+}
+
 interface SsmRun {
   commandId: string;
   invocation: GetCommandInvocationCommandOutput;
@@ -609,7 +766,7 @@ async function ssmRun(
   const { config, clients } = context;
   const startedAt = Date.now();
   const sent = await clients.ssm.send(new SendCommandCommand({
-    DocumentName: 'AWS-RunShellScript',
+    DocumentName: ssmDocument(sandbox.platform),
     InstanceIds: [sandbox.instanceId],
     Parameters: {
       commands: [script],
@@ -673,9 +830,6 @@ interface SpilledStream {
   chunks: Buffer[];
 }
 
-const chunkRead = (file: string, offset: number) =>
-  `tail -c +${offset + 1} ${file} | head -c ${READBACK_CHUNK_BYTES} | base64 | tr -d '\\n'`;
-
 /** Reads spilled output back in base64 chunks, one per SSM command and always on stdout (stderr is capped at 8,000), then deletes it. */
 async function readSpilled(
   context: Context,
@@ -684,9 +838,9 @@ async function readSpilled(
   sizes: { stdout: number; stderr: number },
 ): Promise<{ stdout: string; stderr: string; notes: string[] }> {
   const max = context.config.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
-  const stream = (ext: string, size: number): SpilledStream => {
+  const stream = (ext: 'out' | 'err', size: number): SpilledStream => {
     const start = Math.max(0, size - max);
-    return { file: `${SPILL_DIR}/${id}.${ext}`, size, start, chunks: new Array(Math.ceil((size - start) / READBACK_CHUNK_BYTES)) };
+    return { file: spillOps(sandbox).file(id, ext), size, start, chunks: new Array(Math.ceil((size - start) / READBACK_CHUNK_BYTES)) };
   };
   const out = stream('out', sizes.stdout);
   const err = stream('err', sizes.stderr);
@@ -694,7 +848,7 @@ async function readSpilled(
 
   try {
     await inParallel(reads, READBACK_CONCURRENCY, async ({ spilled, index }) => {
-      const script = chunkRead(spilled.file, spilled.start + index * READBACK_CHUNK_BYTES);
+      const script = spillOps(sandbox).chunkRead(spilled.file, spilled.start + index * READBACK_CHUNK_BYTES);
       const invocation = await ssmRunOk(context, sandbox, script, 'reading back command output');
       spilled.chunks[index] = Buffer.from((invocation.StandardOutputContent ?? '').trim(), 'base64');
     });
@@ -713,9 +867,9 @@ async function readSpilled(
 async function removeSpilled(context: Context, sandbox: Ec2Sandbox, id: string): Promise<void> {
   try {
     await context.clients.ssm.send(new SendCommandCommand({
-      DocumentName: 'AWS-RunShellScript',
+      DocumentName: ssmDocument(sandbox.platform),
       InstanceIds: [sandbox.instanceId],
-      Parameters: { commands: [`rm -f ${SPILL_DIR}/${id}.out ${SPILL_DIR}/${id}.err`], executionTimeout: ['60'] },
+      Parameters: { commands: [spillOps(sandbox).remove(id)], executionTimeout: ['60'] },
     }));
   } catch {
     // the instance may already be gone
@@ -723,8 +877,7 @@ async function removeSpilled(context: Context, sandbox: Ec2Sandbox, id: string):
 }
 
 async function spilledSizes(context: Context, sandbox: Ec2Sandbox, id: string): Promise<{ stdout: number; stderr: number }> {
-  const size = (ext: string) => `$(wc -c <${SPILL_DIR}/${id}.${ext} 2>/dev/null | tr -d ' ')`;
-  const invocation = await ssmRunOk(context, sandbox, `echo "${size('out')} ${size('err')}"`, 'reading output size');
+  const invocation = await ssmRunOk(context, sandbox, spillOps(sandbox).sizes(id), 'reading output size');
   const [stdout, stderr] = (invocation.StandardOutputContent ?? '').trim().split(/\s+/).map((n) => Number(n) || 0);
   return { stdout: stdout ?? 0, stderr: stderr ?? 0 };
 }
@@ -749,11 +902,13 @@ async function runCommand(sandbox: Ec2Sandbox, command: string, options?: RunCom
   const startedAt = Date.now();
   const executionTimeoutS = options?.timeout ? lifetimeSeconds(options.timeout) : undefined;
   const spillId = !config.outputS3Bucket && !options?.background ? randomUUID() : undefined;
-  const script = buildScript(command, options);
+  const windows = sandbox.platform === 'windows';
+  const script = windows ? buildPowerShellScript(command, options) : buildScript(command, options);
+  const spill = windows ? windowsSpillScript : spillScript;
 
   let run: SsmRun;
   try {
-    run = await ssmRun(context, sandbox, spillId ? spillScript(script, spillId) : script, executionTimeoutS);
+    run = await ssmRun(context, sandbox, spillId ? spill(script, spillId) : script, executionTimeoutS);
   } catch (error) {
     if (spillId) await removeSpilled(context, sandbox, spillId);
     throw error;
@@ -785,10 +940,10 @@ async function runCommand(sandbox: Ec2Sandbox, command: string, options?: RunCom
   } else if (config.outputS3Bucket) {
     [stdout, stderr] = await Promise.all([
       stdout.length >= SSM_INLINE_OUTPUT_LIMIT
-        ? readS3Output(context, outputS3Key(config.outputS3KeyPrefix, commandId, sandbox.instanceId, 'stdout'), stdout)
+        ? readS3Output(context, outputS3Key(config.outputS3KeyPrefix, commandId, sandbox.instanceId, 'stdout', sandbox.platform), stdout)
         : stdout,
       stderr.length >= SSM_INLINE_STDERR_LIMIT
-        ? readS3Output(context, outputS3Key(config.outputS3KeyPrefix, commandId, sandbox.instanceId, 'stderr'), stderr)
+        ? readS3Output(context, outputS3Key(config.outputS3KeyPrefix, commandId, sandbox.instanceId, 'stderr', sandbox.platform), stderr)
         : stderr,
     ]);
   }
@@ -836,7 +991,7 @@ async function resumeSandbox(sandbox: Ec2Sandbox): Promise<Ec2Sandbox> {
   const context = contextForSandbox(sandbox);
   await context.clients.ec2.send(new StartInstancesCommand({ InstanceIds: [sandbox.instanceId] }));
   await waitForState(context, sandbox.instanceId, 'running');
-  await waitForSsmOnline(context, sandbox.instanceId, context.config.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS);
+  await waitForSsmOnline(context, sandbox.instanceId, readyTimeoutFor(context.config, sandbox.platform));
   const described = await describeInstance(context, sandbox.instanceId);
   if (!described || isGone(described)) throw new Error(`EC2 instance ${sandbox.instanceId} is gone after resume.`);
   return sandboxFromEc2(context, described);
@@ -850,6 +1005,7 @@ function mapStatus(state: string): InstanceInfo['status'] {
 
 export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
   name: PROVIDER,
+  os: ec2Os,
   methods: {
     instances: {
       // EC2 sets no deadline on an instance: it runs until it is terminated.
@@ -894,6 +1050,8 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
       },
 
       runCommand,
+      // Windows instances run PowerShell, so the framework's fallback filesystem is its PowerShell one.
+      shell: (sandbox) => (sandbox.platform === 'windows' ? 'powershell' : 'posix'),
 
       pause: pauseSandbox,
       resume: resumeSandbox,
@@ -917,6 +1075,7 @@ export const ec2 = defineProvider<Ec2Sandbox, Ec2Config>({
             availabilityZone: sandbox.availabilityZone,
             subnetId: sandbox.subnetId,
             lifecycle: sandbox.lifecycle,
+            platform: sandbox.platform,
             launchTime: sandbox.launchTime.toISOString(),
             state,
             ...(sandbox.tags[SANDBOX_NAME_TAG_KEY] ? { name: sandbox.tags[SANDBOX_NAME_TAG_KEY] } : {}),

@@ -2,12 +2,12 @@
  * Standard operating systems a create can ask for with `os`.
  *
  * Every adapter boots Linux unless it declares otherwise, so an adapter that
- * declares nothing is Linux-only. An adapter that boots macOS declares it, and
- * says which native create options boot it.
+ * declares nothing is Linux-only. An adapter that boots macOS or Windows
+ * declares it, and says which native create options boot it.
  */
-export type InstanceOs = 'linux' | 'macos';
+export type InstanceOs = 'linux' | 'macos' | 'windows';
 
-export const INSTANCE_OS: readonly InstanceOs[] = Object.freeze(['linux', 'macos']);
+export const INSTANCE_OS: readonly InstanceOs[] = Object.freeze(['linux', 'macos', 'windows']);
 
 export type InstanceOsErrorCode = 'invalid' | 'conflict' | 'unsupported';
 
@@ -64,7 +64,7 @@ export function isInstanceOsManager(value: unknown): value is InstanceOsManager 
 
 /**
  * Guard custom/legacy providers too: a provider with no OS contract boots
- * Linux, so it may take `os: 'linux'` and never `os: 'macos'`.
+ * Linux, so it may take `os: 'linux'` and never `os: 'macos'` or `os: 'windows'`.
  */
 export function assertOsSupported(
   provider: { readonly name?: string; readonly os?: unknown },

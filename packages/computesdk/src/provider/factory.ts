@@ -51,6 +51,7 @@ import {
 import { readInstanceEgress, setupInstanceEgress } from './egress.js';
 import { withVolumeSettle } from './utils.js';
 import { ShellFileSystem } from './shell-filesystem';
+import { PowerShellFileSystem } from './powershell-filesystem';
 import { InstanceSizeError, hasInstanceSizeRequest, validateInstanceSizeOptions, type InstanceSizeManager, type InstanceSizeMetadata } from '../sizes';
 import { applyInstanceSizePatch, createInstanceSizeManager, type InstanceSizeResolver } from './sizes.js';
 import { getRegionRequest, resolveRegionRequest, type RegionManager, type RegionPlacement } from '../regions';
@@ -334,6 +335,15 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   runCommand: (instance: TInstance, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 
   /**
+   * The language `runCommand` speaks on this instance. Omitted: `'posix'` (a
+   * POSIX `sh`). A Windows instance whose commands are Windows PowerShell
+   * scripts answers `'powershell'`: its filesystem fallback is then
+   * `PowerShellFileSystem`, and the POSIX-only tiers (the shell process tier
+   * and daemond) refuse before sending it a `sh` script.
+   */
+  shell?: (instance: TInstance) => 'posix' | 'powershell';
+
+  /**
    * Optional native streaming implementation, used instead of the daemond SSE
    * bridge when the caller passes `onStdout`/`onStderr`.
    *
@@ -588,6 +598,16 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
   readonly processRuntime: { streaming: ProcessTier; processes: ProcessTier };
   /** The shell process tier, built on the provider's plain `runCommand`. */
   private readonly shell: ShellProcessRuntime;
+  /** `runCommand` runs Windows PowerShell here (`InstanceMethods.shell`), not a POSIX `sh`. */
+  private get powershell(): boolean {
+    return this.methods.shell?.(this.instance) === 'powershell';
+  }
+  /** The POSIX-only tiers (shell process tier, daemond) can't drive a PowerShell instance. */
+  private requirePosix(what: string): void {
+    if (this.powershell) {
+      throw new Error(`${what} needs a POSIX shell, and ${this.provider} instance ${this.instanceId} runs Windows PowerShell; use runCommand without streaming callbacks or background processes.`);
+    }
+  }
   constructor(
     private instance: TInstance,
     instanceId: string,
@@ -611,6 +631,8 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     // Auto-detect filesystem support
     if (methods.filesystem) {
       this.filesystem = new SupportedFileSystem(instance, methods.filesystem, methods);
+    } else if (this.powershell) {
+      this.filesystem = new PowerShellFileSystem((command, options) => this.methods.runCommand(this.instance, command, options));
     } else {
       this.filesystem = new ShellFileSystem((command, options) => this.methods.runCommand(this.instance, command, options));
     }
@@ -712,6 +734,7 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
         return await this.methods.streamCommand(this.instance, command, options);
       }
 
+      this.requirePosix('Streaming runCommand');
       if (this.runtimeMode !== 'daemond') {
         return await this.shell.runCommand(command, options);
       }
@@ -817,6 +840,7 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     options: { cwd?: string; env?: Record<string, string>; timeout?: number },
     forwardedOptions: RunCommandOptions
   ): Promise<DaemonStreamState> {
+    this.requirePosix('daemond');
     if (!this.daemonStreamState) {
       const bootstrapPayload: SeedCommandInput = {
         command: 'sh',
@@ -885,11 +909,13 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
       const handle = await this.methods.startProcess(this.instance, command, options);
       return handle.runtime ? handle : Object.assign(handle, { runtime: 'native' as const });
     }
+    this.requirePosix('startProcess');
     if (this.runtimeMode === 'daemond') return await this.startDaemondProcess(command, options);
     return await this.shell.startProcess(command, options);
   }
 
   async attachProcess(jobId: string, options: StartProcessOptions = {}): Promise<ProcessHandle> {
+    this.requirePosix('attachProcess');
     return this.shell.attachProcess(jobId, options);
   }
 
