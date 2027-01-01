@@ -21,6 +21,12 @@ export BEAD_API_KEY="$(cat ~/.config/bead/org.key)"
 
 Pass your bead API key as `apiKey` or set `BEAD_API_KEY`.
 
+Set `BEAD_DOMAIN` to your deployment domain (for example, `bead.run`).
+When both environment variables are set, importing the provider can connect to that deployment using your key.
+With only `BEAD_API_KEY`, the provider waits until you call `bead({})` to select the deployment.
+To override `BEAD_DOMAIN` for a different deployment, pass its `domain` and `apiKey` together.
+Set `BEAD_PRECONNECT=0` before import to defer connections until the first operation.
+
 ## Quick Start
 
 ```typescript
@@ -58,7 +64,7 @@ lifecycle options are refused before allocation.
 interface BeadConfig {
   /** bead organization API key. Falls back to BEAD_API_KEY. */
   apiKey?: string;
-  /** Deployment domain, default 'bead.run' (the API is https://api.<domain>). */
+  /** Deployment domain. Defaults to BEAD_DOMAIN, then 'bead.run'. */
   domain?: string;
   /** Machine lifetime in milliseconds (default 300000) */
   timeout?: number;
@@ -71,6 +77,7 @@ interface BeadConfig {
 ## Features
 
 - **Command execution**: exit codes, env and cwd per command; a non-zero exit is returned, not thrown; `background: true` starts a command and returns at once
+  Foreground commands without a timeout run in a non-login Bash shell that does not read login profile files.
 - **Streaming**: `onStdout` / `onStderr` receive output as envd delivers it
 - **Processes**: `startProcess` returns a handle with stdin, status, wait and kill; a timeout or kill signals the whole process group
 - **Filesystem**: read, write, list, mkdir, exists, remove

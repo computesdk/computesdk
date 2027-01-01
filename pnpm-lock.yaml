@@ -587,8 +587,8 @@ importers:
   packages/bead:
     dependencies:
       '@beadrun/sdk':
-        specifier: ^0.2.7
-        version: 0.2.7
+        specifier: ^0.2.8
+        version: 0.2.8
       '@computesdk/provider':
         specifier: workspace:*
         version: link:../provider
@@ -5176,8 +5176,8 @@ packages:
   '@bcoe/v8-coverage@0.2.3':
     resolution: {integrity: sha512-0hYQ8SB4Db5zvZB4axdMHGwEaQjkZzFjQiN9LVYvIFB2nSUHW9tYpxWriPrWDASIxiaXax83REcLxuSdnGPZtw==}
 
-  '@beadrun/sdk@0.2.7':
-    resolution: {integrity: sha512-jFhf/Mk4uujsK2YP9u+agbJo5umJvcvCsO952+DnmWuXCPtXhsWmb0HPO1QLfx3gZx3P/y0we71ZqGYx3bKuWw==}
+  '@beadrun/sdk@0.2.8':
+    resolution: {integrity: sha512-WUsn0uwbt/gmfAgnG3LmUom287kBZNsPgYuJahvJ46mEClh9eqNYNHOThcJzXBJy80mOj56pZfi2IWx+Ix1tnA==}
     engines: {node: '>=22.19.0'}
 
   '@beamcloud/beam-js@1.1.7':
@@ -13072,7 +13072,7 @@ snapshots:
 
   '@bcoe/v8-coverage@0.2.3': {}
 
-  '@beadrun/sdk@0.2.7':
+  '@beadrun/sdk@0.2.8':
     dependencies:
       '@bufbuild/protobuf': 2.17.0
       '@connectrpc/connect': 2.4.2(@bufbuild/protobuf@2.17.0)

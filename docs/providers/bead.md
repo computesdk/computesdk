@@ -1,6 +1,6 @@
 ---
 description: >-
-  bead provider for ComputeSDK - E2B-compatible Firecracker microVMs with
+  bead provider for ComputeSDK - Linux sandboxes with
   standard sizes, streaming commands, filesystem access, pause/resume,
   snapshots and per-port preview URLs.
 layout:
@@ -25,11 +25,11 @@ layout:
 
 # bead
 
-bead provider for ComputeSDK: E2B-compatible Firecracker microVMs with standard sizes, streaming commands, filesystem access, pause/resume, snapshots and per-port preview URLs.
+bead provider for ComputeSDK: Linux sandboxes with standard sizes, streaming commands, filesystem access, pause/resume, snapshots and per-port preview URLs.
 
-[bead](https://bead.run) serves E2B's API. This provider wraps the `e2b` npm SDK and points every call at bead: control calls always go to `https://api.bead.run`, and commands and files to each machine's own domain from the create or connect answer.
+This provider uses the bead SDK (`@beadrun/sdk`). Set `BEAD_DOMAIN` and `BEAD_API_KEY` together to let the provider connect to that deployment at import. With only a key, it waits until you call `bead({})`.
 
-bead runs in the EU (Falkenstein, Germany). A US region is planned.
+Set `BEAD_PRECONNECT=0` before import to defer connections until the first operation. To select a different deployment, pass its `domain` and `apiKey` together.
 
 ## Installation
 
@@ -72,7 +72,7 @@ await sandbox.destroy();
 interface BeadConfig {
   /** bead organization API key. Falls back to BEAD_API_KEY. */
   apiKey?: string;
-  /** Deployment domain, default 'bead.run' (the API is https://api.<domain>). */
+  /** Deployment domain. Defaults to BEAD_DOMAIN, then 'bead.run'. */
   domain?: string;
   /** Machine lifetime in milliseconds (default 300000) */
   timeout?: number;
@@ -93,7 +93,7 @@ interface BeadConfig {
 
 ### Preview URLs
 
-bead has no unauthenticated public URLs. `getUrl({ port })` asks the API for the port's preview URL, `https://<port>-<instanceId>.<domain>/?bead_preview=<token>`. The URL carries the port's capability, so a client can call it without the `e2b-traffic-access-token` header; treat it as a secret. The server must listen on `127.0.0.1` or `0.0.0.0`.
+bead has no unauthenticated public URLs. `getUrl({ port })` asks the API for the port's preview URL, `https://<port>-<instanceId>.<domain>/?bead_preview=<token>`. Anyone with the URL can use it. Treat it as a secret. The server must listen on `127.0.0.1` or `0.0.0.0`.
 
 ### Snapshots and templates
 
@@ -118,7 +118,7 @@ Without `sizeClass` a machine gets bead's default size, `small` (2 vCPU / 4 GiB)
 | `xl` | `large` | 8 | 16 GiB | 80 GiB |
 | `2xl` | `xlarge` | 16 | 32 GiB | 160 GiB |
 
-`3xl` is `unsupported`. The size is sent as E2B's `cpuCount`, so `sizeClass` cannot be combined with a native `cpuCount` or `memoryMB` (`conflict`), and a snapshot keeps the size it was taken at (`templateId`/`snapshotId` with `sizeClass` is `unsupported`).
+`3xl` is `unsupported`. `sizeClass` cannot be combined with a native `cpuCount` or `memoryMB` (`conflict`), and a snapshot keeps the size it was taken at (`templateId`/`snapshotId` with `sizeClass` is `unsupported`).
 
 ## Not yet wired in this adapter
 
