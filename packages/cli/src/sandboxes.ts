@@ -865,9 +865,11 @@ function printSandboxOptions(o: SandboxOptionsWire): void {
   }
   const sizeNames = [...new Set(o.options.flatMap((row) => (row.account === 'managed' ? row.sizes.map((size) => size.name) : [])))]
     .filter((name) => name !== 'default');
-  // Smallest first, every platform size (a Mac comes in large, xlarge and 2xlarge).
+  // Smallest first, every platform size (a Mac comes in large, xlarge and 2xlarge); a size this
+  // CLI doesn't know yet (one the platform added later) goes after them, never ahead of xsmall.
   const order: readonly string[] = PLATFORM_SIZES;
-  sizeNames.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  const rank = (name: string) => (order.includes(name) ? order.indexOf(name) : order.length);
+  sizeNames.sort((a, b) => rank(a) - rank(b));
   const providerWidth = Math.max(8, ...o.options.map((row) => (row.account === 'byok' && row.region ? `${row.provider}:${row.region}` : row.provider).length));
   const cell = (text: string) => text.padEnd(11);
   console.log(pc.dim(`${'Provider'.padEnd(providerWidth)}  ${'Account'.padEnd(8)}  ${sizeNames.map(cell).join(' ')}`.trimEnd()));

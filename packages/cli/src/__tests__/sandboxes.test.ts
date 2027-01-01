@@ -523,6 +523,8 @@ describe('quiet and verbose output', () => {
         byokMode: 'first',
         options: [
           { account: 'managed', provider: 'namespace', sizes: [
+            // A size this CLI doesn't know, listed first.
+            { name: '4xlarge', label: '64 vCPU', rate: { usd: 2.4, per: 'hour' } },
             { name: '2xlarge', label: '16 vCPU', rate: { usd: 0.6, per: 'hour' } },
             { name: 'large', label: '6 vCPU', rate: { usd: 0.2, per: 'hour' } },
             { name: 'xlarge', label: '12 vCPU', rate: null },
@@ -533,9 +535,9 @@ describe('quiet and verbose output', () => {
       await buildProgram().parseAsync(['sandboxes', 'options', '--os', 'macos'], { from: 'user' });
       expect(fakeClient.get).toHaveBeenLastCalledWith('/api/v1/sandboxes/options', { os: 'macos' });
       const text = out.mock.calls.map((c) => String(c[0])).join('\n');
-      // Columns run large, xlarge, 2xlarge: an unknown size never sorts ahead of the rest.
-      expect(text).toMatch(/Provider\s+Account\s+large\s+xlarge\s+2xlarge/);
-      expect(text).toMatch(/namespace\s+managed\s+\$0\.2\/h\s+—\s+\$0\.6\/h/);
+      // Columns run large, xlarge, 2xlarge, then the unknown 4xlarge: it never sorts ahead of the rest.
+      expect(text).toMatch(/Provider\s+Account\s+large\s+xlarge\s+2xlarge\s+4xlarge/);
+      expect(text).toMatch(/namespace\s+managed\s+\$0\.2\/h\s+—\s+\$0\.6\/h\s+\$2\.4\/h/);
       expect(text).toContain('default size $0.3/h');
     } finally {
       out.mockRestore();
