@@ -8,10 +8,12 @@ describe('anyscaleMetadata', () => {
     const { lifetime, commandLimit, concurrentCommands } = anyscale({}).sandbox;
     const declared = { lifetime: { maxMs: 86_400_000, extendable: false }, commandLimit: { maxMs: 86_400_000 }, concurrentCommands: true };
     expect({ lifetime, commandLimit, concurrentCommands }).toEqual(declared);
-    expect(anyscaleMetadata()).toEqual({ name: 'anyscale', sandbox: declared });
+    const { sizes, ...metadata } = anyscaleMetadata();
+    expect(metadata).toEqual({ name: 'anyscale', sandbox: declared });
+    expect(sizes.list()).toEqual(anyscale({}).sizes.list());
   });
   it('imports neither the gRPC client nor ./index', () => {
     const source = readFileSync(join(__dirname, '../metadata.ts'), 'utf8');
-    expect([...source.matchAll(/(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g)].map((match) => match[1])).toEqual(['@computesdk/provider']);
+    expect(new Set([...source.matchAll(/(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g)].map((match) => match[1]))).toEqual(new Set(['@computesdk/provider']));
   });
 });

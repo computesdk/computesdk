@@ -5,7 +5,7 @@
 import type { MessageInitShape } from '@bufbuild/protobuf';
 import { timestampDate } from '@bufbuild/protobuf/wkt';
 import { Code, ConnectError, createClient } from '@connectrpc/connect';
-import type { CallOptions, Transport } from '@connectrpc/connect';
+import type { CallOptions, Client, Transport } from '@connectrpc/connect';
 import { createGrpcTransport, Http2SessionManager } from '@connectrpc/connect-node';
 import {
   calculateBackoff,
@@ -21,7 +21,7 @@ import { runFile, shQuote } from 'computesdk';
 import { createHash } from 'node:crypto';
 import { ExitReason, SandboxGateway, SandboxSession, SandboxState } from './gen/anyscale/sandbox/v1/sbxapi_pb';
 import type { CreateRequestSchema, ExitStatus, SandboxHandle } from './gen/anyscale/sandbox/v1/sbxapi_pb';
-import { anyscaleCommandLimit, anyscaleConcurrentCommands, anyscaleLifetime, anyscaleMetadata } from './metadata';
+import { anyscaleCommandLimit, anyscaleConcurrentCommands, anyscaleLifetime, anyscaleMetadata, anyscaleSizes } from './metadata';
 import type { AnyscaleConfig } from './metadata';
 export { anyscaleMetadata };
 export type { AnyscaleConfig };
@@ -76,7 +76,7 @@ function anyscaleError(what: string, error: unknown): AnyscaleError {
   const status = ConnectError.from(error);
   const reason = PREFIXED_REASONS.find(([code, prefix]) => status.code === code && status.rawMessage.startsWith(prefix))?.[2]
     ?? Code[status.code].replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
-  const hint = status.code === Code.Unauthenticated ? ' (check ANYSCALE_SANDBOX_TOKEN, from `anyscale sandbox token create`)' : '';
+  const hint = status.code === Code.Unauthenticated ? ' (check ANYSCALE_SANDBOX_TOKEN, or the token in profileTokens, from `anyscale sandbox token create`)' : '';
   return new AnyscaleError(`Anyscale ${what} failed: ${reason}: ${status.rawMessage}${hint}`, status.code, reason, error);
 }
 async function rpc<T>(what: string, call: () => Promise<T>): Promise<T> {
@@ -86,7 +86,8 @@ async function rpc<T>(what: string, call: () => Promise<T>): Promise<T> {
     throw anyscaleError(what, error);
   }
 }
-function caller(config: AnyscaleConfig): { endpoint: string; token: string } {
+/** The gateway, and the token to call it with: the profile's own when `profileTokens` has one. */
+function caller(config: AnyscaleConfig, profile = ''): { endpoint: string; token: string } {
   const token = config.token ?? process.env.ANYSCALE_SANDBOX_TOKEN;
   const endpoint = config.endpoint ?? process.env.ANYSCALE_SANDBOX_ENDPOINT;
   if (!token || !endpoint) {
@@ -95,7 +96,7 @@ function caller(config: AnyscaleConfig): { endpoint: string; token: string } {
       'anyscale({ token, endpoint }) or set ANYSCALE_SANDBOX_TOKEN and ANYSCALE_SANDBOX_ENDPOINT (the gateway\'s host:port).',
     );
   }
-  return { endpoint, token };
+  return { endpoint, token: config.profileTokens?.[profile] || token };
 }
 /** Raises both HTTP/2 windows. No option sets the connection's, so each request does, on a session that may be new. */
 class WideSessionManager extends Http2SessionManager {
@@ -160,10 +161,22 @@ async function unlessGone<T>(what: string, call: () => Promise<T>): Promise<T | 
     throw error;
   }
 }
-/** Ends a sandbox with the caller's token; one already gone counts as ended. */
-async function terminate(endpoint: string, token: string, sandboxId: string): Promise<void> {
+/**
+ * A gateway call on one sandbox, with its project's token: the one this process knows it by, else each of the config's in
+ * turn, since to another project's token the gateway says there is no such sandbox. Undefined when it is gone.
+ */
+async function callOwner<T>(
+  config: AnyscaleConfig, sandboxId: string, what: string, call: (gateway: Client<typeof SandboxGateway>, options: CallOptions) => Promise<T>,
+): Promise<{ answer: T; key: string } | undefined> {
+  const { endpoint, token } = caller(config);
   const gateway = createClient(SandboxGateway, transport(endpoint));
-  await unlessGone('terminate', () => gateway.terminate({ sandboxId }, { headers: bearer(token), timeoutMs: CALL_TIMEOUT_MS }));
+  const tokens = [...new Set([token, ...Object.values(config.profileTokens ?? {}).filter(Boolean)])];
+  const known = tokens.find((each) => sandboxes.has(sandboxKey(endpoint, each, sandboxId)));
+  for (const each of known ? [known] : tokens) {
+    const answer = await unlessGone(what, () => call(gateway, { headers: bearer(each), timeoutMs: CALL_TIMEOUT_MS }));
+    if (answer) return { answer, key: sandboxKey(endpoint, each, sandboxId) };
+  }
+  return undefined;
 }
 /**
  * One create. The gateway's headers come before the sandbox starts and name the session endpoint (an older gateway's don't),
@@ -268,18 +281,19 @@ const shell = (sandbox: AnyscaleSandbox, run: CommandRunner) =>
   new ShellFileSystem((command, options) => run(sandbox, command, options));
 export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
   name: 'anyscale',
+  sizes: anyscaleSizes,
   methods: {
     instances: {
       lifetime: anyscaleLifetime,
       commandLimit: anyscaleCommandLimit,
       concurrentCommands: anyscaleConcurrentCommands,
       create: async (config: AnyscaleConfig, options?: CreateInstanceOptions) => {
-        const { endpoint, token } = caller(config);
         const native = (options ?? {}) as CreateInstanceOptions & { profile?: string };
         if (native.templateId || native.snapshotId) {
           throw new Error('Anyscale sandboxes start from a profile of the sandbox policy; there are no templates or snapshots');
         }
         const profile = native.profile ?? config.profile ?? (process.env.ANYSCALE_SANDBOX_PROFILE || DEFAULT_PROFILE);
+        const { endpoint, token } = caller(config, profile);
         const lifetimeMs = native.timeout ?? (isLifetimeMs(config.timeout) ? config.timeout : undefined);
         const request = {
           profile,
@@ -290,7 +304,8 @@ export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
           createSandbox(endpoint, request, { headers: bearer(token), timeoutMs: CREATE_TIMEOUT_MS, signal: native.signal }));
         // The gateway lowers a lifetime past the profile's instead of refusing it; refuse it here, as a router expects.
         if (lifetimeMs !== undefined && handle.clampedFields.includes('timeouts.lifetime_s')) {
-          await terminate(endpoint, token, handle.sandboxId).catch(() => {});
+          await createClient(SandboxGateway, transport(endpoint))
+            .terminate({ sandboxId: handle.sandboxId }, { headers: bearer(token), timeoutMs: CALL_TIMEOUT_MS }).catch(() => {});
           throw new InstanceLifetimeError('insufficient', `Anyscale profile '${profile}' keeps a sandbox for less than the ${lifetimeMs} ms asked for`);
         }
         const sandbox = remember(sandboxKey(endpoint, token, handle.sandboxId), {
@@ -308,11 +323,9 @@ export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
       },
       // Get answers for any credential of the sandbox's project that allows its profile, with a new session token.
       getById: async (config: AnyscaleConfig, sandboxId: string) => {
-        const { endpoint, token } = caller(config);
-        const key = sandboxKey(endpoint, token, sandboxId);
-        const gateway = createClient(SandboxGateway, transport(endpoint));
-        const status = await unlessGone('get', () => gateway.get({ sandboxId }, { headers: bearer(token), timeoutMs: CALL_TIMEOUT_MS }));
-        if (!status || status.state === SandboxState.ENDED) return null;
+        const found = await callOwner(config, sandboxId, 'get', (gateway, call) => gateway.get({ sandboxId }, call));
+        if (!found || found.answer.state === SandboxState.ENDED) return null;
+        const { answer: status, key } = found;
         const handle = status.handle;
         if (status.state !== SandboxState.READY || !handle) {
           throw new AnyscaleError(`Anyscale sandbox ${sandboxId} is not ready: ${SandboxState[status.state] ?? status.state}`, Code.FailedPrecondition, 'SANDBOX_NOT_READY');
@@ -334,8 +347,7 @@ export const anyscale = defineProvider<AnyscaleSandbox, AnyscaleConfig>({
         throw new Error('Anyscale has no API to list sandboxes');
       },
       destroy: async (config: AnyscaleConfig, sandboxId: string) => {
-        const { endpoint, token } = caller(config);
-        await terminate(endpoint, token, sandboxId);
+        await callOwner(config, sandboxId, 'terminate', (gateway, call) => gateway.terminate({ sandboxId }, call));
       },
       runCommand: exec,
       // Exec streams output as the process writes it.

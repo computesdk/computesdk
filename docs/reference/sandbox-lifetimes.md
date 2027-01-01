@@ -15,7 +15,7 @@ The SDK has 93 direct sandbox adapter declarations and 1 hosted router declarati
 | [agentcore](../../packages/aws/src/agentcore/metadata.ts#L40) | 8 h | 15 min | — | — | Excluded | 15 min |
 | [agentuity](../../packages/agentuity/src/index.ts#L222) | Unknown | — | — | Yes | Excluded | 2 min |
 | [amber](../../packages/amber/src/metadata.ts#L104) | No cap | 1 h | Yes | Yes | Eligible | No cap |
-| [anyscale](../../packages/anyscale/src/metadata.ts#L22) | 1 d | — | — | — | Excluded | 1 d |
+| [anyscale](../../packages/anyscale/src/metadata.ts#L27) | 1 d | — | — | — | Excluded | 1 d |
 | [archil](../../packages/archil/src/metadata.ts#L143) | 30 min | — | — | Yes | Excluded | Unknown |
 | [arker](../../packages/arker/src/metadata.ts#L95) | No cap | — | Yes | Yes | Eligible | No cap |
 | [aws-ec2](../../packages/aws/src/ec2/metadata.ts#L59) | No cap | — | — | Yes | Eligible | 2 d (untimed 1 h) |

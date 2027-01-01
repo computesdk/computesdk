@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
 import type { HandlerContext } from '@connectrpc/connect';
-import { InstanceLifetimeError } from '@computesdk/provider';
+import { InstanceLifetimeError, InstanceSizeError } from '@computesdk/provider';
 import { timestampFromDate } from '@bufbuild/protobuf/wkt';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -167,6 +167,79 @@ describe('create', () => {
     await expect(anyscale({}).instances.create()).rejects.toThrow(/ANYSCALE_SANDBOX_TOKEN/);
     await expect(anyscale({ ...CALLER, endpoint: 'http://gateway.example:80' }).instances.create()).rejects.toThrow(/TLS only/);
     expect(cell.calls).toEqual([]);
+  });
+});
+describe('sizeClass and profileTokens', () => {
+  const PROJECTS = { ...CALLER, profileTokens: { lg: 'large-token', xl: 'large-token' } };
+  /** The gateway as it answers two projects: to the other one's token, a sandbox does not exist. */
+  const ownedBy = (owner: string, answer: object) => async ({ sandboxId }: { sandboxId: string }) => {
+    if (cell.calls.slice(-1)[0].auth !== `Bearer ${owner}`) throw new ConnectError(`no sandbox ${sandboxId}`, Code.NotFound);
+    return answer;
+  };
+  const gatewayCalls = () => cell.calls.filter((call) => call.endpoint === GATEWAY).map((call) => [call.rpc, call.auth]);
+  it('creates each size from the profile of its name, with that profile\'s token', async () => {
+    const provider = anyscale({ ...PROJECTS, profile: 'code-grader' });
+    for (const sizeClass of ['xs', 'sm', 'md', 'lg', 'xl'] as const) {
+      const { vcpus, memoryMiB } = (await provider.instances.create({ sizeClass })).sizing!.resolved;
+      expect([sizeClass, vcpus, memoryMiB]).toEqual({ xs: ['xs', 1, 1024], sm: ['sm', 1, 2048], md: ['md', 2, 4096], lg: ['lg', 4, 8192], xl: ['xl', 8, 16384] }[sizeClass]);
+    }
+    await provider.instances.create();
+    await provider.instances.create({ profile: 'xl' } as object);
+    expect(calls('create').map((call) => [call.request.profile, call.auth])).toEqual([
+      ['xs', 'Bearer caller-token'],
+      ['sm', 'Bearer caller-token'],
+      ['md', 'Bearer caller-token'],
+      ['lg', 'Bearer large-token'],
+      ['xl', 'Bearer large-token'],
+      ['code-grader', 'Bearer caller-token'],
+      ['xl', 'Bearer large-token'],
+    ]);
+  });
+  it('refuses 2xl, 3xl and a size with a profile before calling', async () => {
+    for (const [options, code] of [[{ sizeClass: '2xl' }, 'unsupported'], [{ sizeClass: '3xl' }, 'unsupported'], [{ sizeClass: 'md', profile: 'big' }, 'conflict']] as const) {
+      const error = await anyscale(PROJECTS).instances.create(options as object).catch((e) => e);
+      expect(error).toBeInstanceOf(InstanceSizeError);
+      expect(error.code).toBe(code);
+    }
+    expect(cell.calls).toEqual([]);
+  });
+  it('uses the caller token for a profile whose own is empty, as an unset variable in CI is', async () => {
+    await anyscale({ ...CALLER, profileTokens: { lg: '' } }).instances.create({ sizeClass: 'lg' });
+    expect(calls('create').map((call) => call.auth)).toEqual(['Bearer caller-token']);
+  });
+  it('reaches and ends a sandbox this process created with the token that created it, in one call each', async () => {
+    cell.create = async () => handle({ sandboxId: 'sb-c1-0a000001-large' });
+    const provider = anyscale(PROJECTS);
+    const sandbox = await provider.instances.create({ sizeClass: 'xl' });
+    await provider.instances.getById(sandbox.sandboxId);
+    await sandbox.destroy();
+    expect(gatewayCalls()).toEqual([
+      ['create', 'Bearer large-token'],
+      ['get', 'Bearer large-token'],
+      ['terminate', 'Bearer large-token'],
+    ]);
+  });
+  it('ends a sandbox whose lifetime the profile lowered with the token that created it', async () => {
+    cell.create = async () => handle({ sandboxId: 'sb-c1-0a000001-clamped', clampedFields: ['timeouts.lifetime_s'] });
+    await expect(anyscale(PROJECTS).instances.create({ sizeClass: 'xl', timeout: 7_200_000 })).rejects.toBeInstanceOf(InstanceLifetimeError);
+    expect(calls('terminate').map((call) => call.auth)).toEqual(['Bearer large-token']);
+  });
+  it('tries each project\'s token once on a sandbox another process created, and ends it', async () => {
+    cell.get = ownedBy('large-token', { state: SandboxState.READY, profile: 'xl', handle: handle({ sandboxId: 'sb-c1-0a000001-other-get' }) });
+    const sandbox = (await anyscale(PROJECTS).instances.getById('sb-c1-0a000001-other-get'))!;
+    expect((await sandbox.getInfo()).metadata).toMatchObject({ profile: 'xl' });
+    cell.terminate = ownedBy('large-token', {});
+    await anyscale(PROJECTS).instances.destroy('sb-c1-0a000001-other-end');
+    expect(gatewayCalls()).toEqual([
+      ['get', 'Bearer caller-token'],
+      ['get', 'Bearer large-token'],
+      ['terminate', 'Bearer caller-token'],
+      ['terminate', 'Bearer large-token'],
+    ]);
+    cell.calls.length = 0;
+    cell.get = ownedBy('nobody', {});
+    expect(await anyscale(PROJECTS).instances.getById('sb-c1-0a000001-nowhere')).toBeNull();
+    expect(gatewayCalls()).toEqual([['get', 'Bearer caller-token'], ['get', 'Bearer large-token']]);
   });
 });
 describe('runCommand', () => {

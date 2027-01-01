@@ -80,6 +80,8 @@ interface AnyscaleConfig {
   endpoint?: string;
   /** Profile of the project's sandbox policy - if not provided, ANYSCALE_SANDBOX_PROFILE, then `default` */
   profile?: string;
+  /** Sandbox tokens of other projects, by the profile to create with each; every other profile uses `token` */
+  profileTokens?: Record<string, string>;
   /** Sandbox lifetime in ms when a create passes no `timeout`; without either, the profile's */
   timeout?: number;
   /** How long a create retries quota, capacity and transport refusals, in ms (default 30 000) */
@@ -87,6 +89,27 @@ interface AnyscaleConfig {
   /** The most bytes one command's output or one file read may send (default 256 MiB). Past it, the call fails and its command is killed */
   maxResponseBytes?: number;
 }
+```
+
+## Sizes
+
+`sizeClass` creates from the policy's profile of that name, in place of the config's `profile`:
+
+| `sizeClass` | Profile | vCPU / RAM |
+| --- | --- | --- |
+| `xs` | `xs` | 1 / 1 GiB |
+| `sm` | `sm` | 1 / 2 GiB |
+| `md` | `md` | 2 / 4 GiB |
+| `lg` | `lg` | 4 / 8 GiB |
+| `xl` | `xl` | 8 / 16 GiB |
+
+- Give each profile its size's `cpu.limit` and `memory_mib.limit`. A size the policy has no profile for fails at create time with `POLICY_VIOLATION`.
+- `2xl` and `3xl` are `unsupported`, and `sizeClass` with `profile` is a `conflict`. See [Sandbox sizes](../reference/sizes.md).
+- For profiles in another project's policy, pass that project's token by profile. `getById` and `destroy` find the project a sandbox is in:
+
+```typescript
+const compute = anyscale({ profileTokens: { lg: largeProjectToken, xl: largeProjectToken } });
+const sandbox = await compute.instances.create({ sizeClass: 'xl' });
 ```
 
 ## Lifetimes
