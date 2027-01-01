@@ -140,4 +140,14 @@ describe('built-in router plan', () => {
     await expect(compute.instances.plan()).rejects.toThrow('No configured provider supports plan()');
     await expect(compute.instances.plan({ provider: 'direct' })).rejects.toThrow('Provider "direct" does not support plan()');
   });
+
+  it('reports clearly that the built-in router does not support compute.snapshot', async () => {
+    const { compute } = await import('../compute');
+    await expect(compute.snapshot.create('sb_default')).rejects.toThrow(
+      'No configured provider supports snapshots (configured: platform).'
+    );
+    await expect(compute.snapshot.delete('snap_default')).rejects.toThrow(
+      'No configured provider supports snapshots (configured: platform).'
+    );
+  });
 });
