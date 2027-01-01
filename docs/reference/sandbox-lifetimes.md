@@ -98,7 +98,7 @@ The SDK has 92 direct sandbox adapter declarations and 1 hosted router declarati
 | [sprites](../../packages/sprites/src/metadata.ts#L63) | No cap | — | — | Yes | Eligible | 10 min |
 | [styne](../../packages/styne/src/metadata.ts#L113) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [superserve](../../packages/superserve/src/metadata.ts#L126) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
-| [tangle](../../packages/tangle/src/metadata.ts#L45) | Unknown | — | — | Yes | Excluded | 1 h (untimed 10 min) |
+| [tangle](../../packages/tangle/src/metadata.ts#L47) | Unknown | — | — | Yes | Excluded | 1 h (untimed 10 min) |
 | [tensorlake](../../packages/tensorlake/src/metadata.ts#L71) | 2 h | — | — | Yes | Excluded | Unknown |
 | [tuist](../../packages/tuist/src/metadata.ts#L108) | 1 d | 2 h | Yes | Yes | Excluded | 6 h (untimed 10 min) |
 | [uno](../../packages/uno/src/metadata.ts#L117) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |

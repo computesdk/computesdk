@@ -27,6 +27,8 @@ export interface TangleMetadataConfig {
   agent?: boolean;
   /** Tangle isolation runtime. Omit to let the platform place the sandbox. */
   runtimeBackend?: unknown;
+  /** Set `'root'` to run every command as root inside the sandbox. */
+  user?: 'root';
   /** Default CPU cores. */
   cpu?: number;
   /** Default memory in MB. */

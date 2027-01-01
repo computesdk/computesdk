@@ -91,6 +91,8 @@ interface TangleConfig {
   baseUrl?: string;
   /** Default environment ID or OCI image reference, e.g. "node:22" */
   image?: string;
+  /** Set 'root' to run every command as root inside the sandbox; omit to keep the default user */
+  user?: 'root';
   /** Default CPU cores */
   cpu?: number;
   /** Default memory in MB */
@@ -102,7 +104,11 @@ interface TangleConfig {
 }
 ```
 
-Per-create `image`, `templateId` (a saved Tangle template), `cpu`, `memory`, `disk`, `timeout`, `name`, `envs`, `metadata`, `ephemeral` and `idempotencyKey` override the defaults. `ephemeral: true` gives the sandbox a scratch home directory whose contents are lost when it restarts.
+Per-create `image`, `templateId` (a saved Tangle template), `user`, `cpu`, `memory`, `disk`, `timeout`, `name`, `envs`, `metadata`, `ephemeral` and `idempotencyKey` override the defaults. `ephemeral: true` gives the sandbox a scratch home directory whose contents are lost when it restarts.
+
+### Running as root
+
+Commands run as a user without root rights by default. Use `tangle({ user: 'root' })`, or `instances.create({ user: 'root' })`, to run every command as root. Root belongs to the sandbox's own user namespace: it can install packages and change system files, but cannot create device nodes or load kernel modules. A root sandbox runs on the Firecracker runtime, and a create that cannot be given root is refused. Interactive terminals keep the default user. Packages and top-level folders that root adds are seen by other commands only, not by `filesystem` calls, interactive terminals or agents, and a sandbox created from a snapshot doesn't have them. A root create takes longer, because it isn't taken from ready stock.
 
 ### Durable workspace selection
 

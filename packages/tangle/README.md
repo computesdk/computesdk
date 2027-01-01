@@ -19,12 +19,29 @@ npm install @computesdk/tangle
 | `image` | | server default image |
 | `agent` | | server default |
 | `runtimeBackend` (`docker` or `firecracker`) | | platform placement |
+| `user` (`root`) | | the sandbox's default user |
 | `cpu`, `memory` (MB), `disk` (GB) | | server default shape |
 | `timeout` (ms) | | server default lifetime |
 
-Per-create `image`, `templateId` (a saved Tangle template), `runtimeBackend`, `cpu`, `memory`, `disk`, `timeout`, `name`, `envs`, `metadata`, `ephemeral` and `idempotencyKey` override the defaults. `ephemeral: true` gives the sandbox a scratch home directory whose contents are lost when it restarts.
+Per-create `image`, `templateId` (a saved Tangle template), `runtimeBackend`, `user`, `cpu`, `memory`, `disk`, `timeout`, `name`, `envs`, `metadata`, `ephemeral` and `idempotencyKey` override the defaults. `ephemeral: true` gives the sandbox a scratch home directory whose contents are lost when it restarts.
 
 For command and filesystem workloads, use `tangle({ agent: false })` or pass `{ agent: false }` to an individual `instances.create()`. This skips managed agent startup and model credentials. Use `agent: true` on a create that needs the managed agent or startup scripts. The per-create value takes precedence.
+
+### Running as root
+
+Commands run as a user without root rights by default. Use `tangle({ user: 'root' })`, or pass `{ user: 'root' }` to an individual `instances.create()`, to run every command as root:
+
+```typescript
+const sandbox = await compute.instances.create({ user: 'root' });
+console.log((await sandbox.runCommand('id -u')).stdout); // 0
+```
+
+- Root belongs to the sandbox's own user namespace. It can install packages, change system files and mount file systems inside the sandbox. It cannot create device nodes or load kernel modules.
+- A root sandbox runs on the Firecracker runtime. With `runtimeBackend: 'docker'` the create is refused.
+- What root changes outside the home folder, such as installed packages or a new top-level folder, is seen by other commands only, also through `runCommand`'s `cwd` option. `filesystem` calls, interactive terminals, agents and the sandbox's own Docker don't see it.
+- A sandbox created from a snapshot gets the home folder only. Keep what you need there, and install packages again after a restore.
+- A root sandbox isn't taken from ready stock, so its create takes longer than a default one.
+- The choice is made at create and holds for the life of the sandbox. Interactive terminals keep the default user.
 
 ## Usage
 
