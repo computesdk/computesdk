@@ -97,7 +97,13 @@ export interface LoginOptions {
   json?: boolean;
   wait?: boolean;
   new?: boolean;
+  /** Print nothing (for callers with their own output, like `compute init --json`). */
+  silent?: boolean;
+  /** Called with the sign-in URL and code before waiting (or instead, for `json` without `wait`). */
+  onPending?: (pending: PendingSignIn) => void;
 }
+
+export interface PendingSignIn { verificationUrl: string; code: string; expiresAt: string }
 
 export async function login(options: LoginOptions = {}): Promise<void> {
   const baseUrl = (options.baseUrl || envBaseUrl() || DEFAULT_BASE_URL).replace(/\/+$/, '').replace(/\/api\/v1$/, '');
@@ -126,11 +132,13 @@ export async function login(options: LoginOptions = {}): Promise<void> {
   }
   const expiresAt = pending?.expiresAt ?? Date.now() + device.expires_in! * 1000;
   savePending({ baseUrl, device, expiresAt });
+  const pendingSignIn: PendingSignIn = { verificationUrl, code: device.user_code, expiresAt: new Date(expiresAt).toISOString() };
+  options.onPending?.(pendingSignIn);
   if (options.json && !options.wait) {
-    console.log(JSON.stringify({ verificationUrl, code: device.user_code, expiresAt: new Date(expiresAt).toISOString() }));
+    if (!options.silent) console.log(JSON.stringify(pendingSignIn));
     return;
   }
-  if (!options.json) {
+  if (!options.json && !options.silent) {
     console.error(`Sign in to ComputeSDK: ${verificationUrl}`);
     console.error(`Confirm code: ${device.user_code}`);
     console.error('Waiting for approval. Press Ctrl-C to cancel.');
@@ -190,6 +198,7 @@ export async function login(options: LoginOptions = {}): Promise<void> {
     await saveCredentials({
       ...credentials, ...(active ? { orgSlug: active.slug, orgId: active.id } : {}),
     });
+    if (options.silent) return;
     if (options.json) console.log(JSON.stringify({ signedIn: true, organization: effective.slug }));
     else console.error(`Signed in. ${override ? 'Using' : 'Active'} organization: ${effective.slug}.`);
     return;

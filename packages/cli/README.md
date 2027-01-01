@@ -17,7 +17,17 @@ Run agent code and GitHub workflows from your terminal. With [Sandbox Router](ht
 npm i -g @computesdk/cli        # or: pnpm dlx @computesdk/cli <cmd>
 ```
 
-CLI 2.6.14 includes the onboarding and sync commands below. For other installation methods, see [installation](https://docs.computesdk.com/start-here/installation). Check `compute --version` and update before using newer commands.
+For other installation methods, see [installation](https://docs.computesdk.com/start-here/installation). Check `compute --version` and update before using newer commands (`compute init` needs 2.9.0 or later).
+
+## Set up your agents
+
+```bash
+compute init                  # sign in, add the ComputeSDK MCP server to Claude Code, Codex, Cursor and Factory Droid, install the skills
+compute init --dry-run        # show the plan; change nothing
+compute init --yes --json     # for agents: never prompts; a pending sign-in comes back as a URL and code
+```
+
+`--client`, `--scope user|project`, `--auth oauth|api-key` and `--no-login` / `--no-mcp` / `--no-skills` narrow it. See the [CLI reference](https://github.com/computesdk/computesdk/blob/main/docs/platform/cli.md#compute-init).
 
 ## First sandbox
 
@@ -34,8 +44,8 @@ compute -v                      # print the CLI version (--version also works)
 
 Common sandbox commands are available directly under `compute`: `list`, `get`,
 `use`, `exec`, `run`, `serve`, `spawn`, `ps`, `logs`, `kill`, `wait`, `cp`, `url`, and `destroy`.
-Existing `compute instances`, `compute sandboxes`, and `compute sbx` paths keep
-working. Advanced settings, billing and snapshots remain under `compute instances`.
+`compute sandboxes`, `compute instances` and `compute sbx` are the same command
+group; advanced settings, costs and snapshots live there (`compute sandboxes settings`, …).
 
 Creation selects a sandbox for the current repository/directory and organization.
 An explicit ID wins over `COMPUTE_INSTANCE`, which wins over the stored selection.
@@ -188,8 +198,16 @@ with `sandboxId`, `jobId`, `exitCode`, `elapsedSeconds`, `provider`, `deleted`,
 ## Commands
 
 ```
+compute init                    # set up your agents: sign in, MCP server, skills
+compute login / logout          # OAuth device sign-in (--json for agents)
+compute status [--check]        # auth, org, credits, selected sandbox, routing readiness
+compute new / run / exec / destroy   # create, run in, and destroy sandboxes (everyday shortcuts)
+compute sandboxes …             # Sandboxes: create, route, files, processes, URLs, settings, snapshots (alias: instances, sbx)
+compute templates …             # sandbox templates: list, get, create, build, update, delete
+compute sync                    # sync a local project into the selected sandbox
+compute agents …                # managed agents: configs whose sessions run on routed sandboxes
 compute actions …               # Actions API — repos, workflows, dispatch, runs, schedule, logs, vault (see below)
-compute sandboxes …             # platform sandbox control plane
+compute credits [ledger | topup <usd>]   # prepaid credit for managed accounts
 compute providers               # SDK provider credentials in this environment
 compute byok …                  # the org's BYOK provider keys and custom rates (see below)
 compute org list                # your organizations (* = active)
