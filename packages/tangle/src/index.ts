@@ -14,6 +14,10 @@ const DEFAULT_BASE_URL = 'https://sandbox.tangle.tools';
 const SNAPSHOT_NAME_TAG = 'computesdk-name.';
 /** The most the runtime allows per command; the SDK accepts whole ms from 100 to 600000 and defaults to 30 s. */
 const EXEC_TIMEOUT_MS = 600_000;
+/** The gateway refuses a JSON request over 1 MiB; this leaves 64 KiB for the path and field names. */
+const INLINE_WRITE_BYTES = 960 * 1024;
+/** `readFile` returns one string, so a larger file fails instead of filling the caller's memory. */
+const MAX_TEXT_READ_BYTES = 256 * 1024 * 1024;
 /** Every status `getById` returns; `deleted` records are history. */
 const LISTED_STATUSES: SandboxStatus[] = ['pending', 'provisioning', 'running', 'stopped', 'failed', 'expired'];
 /** Statuses a sandbox does not leave for `running` on its own. */
@@ -289,6 +293,22 @@ async function createInstance(config: TangleConfig, options: TangleCreateOptions
   return { instance: sandbox, instanceId: sandbox.id };
 }
 
+async function writeText(sandbox: SandboxInstance, path: string, content: string): Promise<void> {
+  // JSON escaping can make a short text several times longer on the wire, so measure the escaped form.
+  const inline = content.length < INLINE_WRITE_BYTES && Buffer.byteLength(JSON.stringify(content)) < INLINE_WRITE_BYTES;
+  if (inline) await sandbox.write(path, content);
+  else await sandbox.fs.uploadData(path, content);
+}
+
+async function readText(sandbox: SandboxInstance, path: string): Promise<string> {
+  try {
+    return await sandbox.read(path);
+  } catch (error) {
+    if (!(error instanceof SandboxError && error.code === 'FILE_TOO_LARGE')) throw error;
+    return sandbox.fs.downloadText(path, { maxBytes: MAX_TEXT_READ_BYTES, parallel: 4 });
+  }
+}
+
 const provider = defineProvider<SandboxInstance, TangleConfig>({
   name: 'tangle',
   methods: {
@@ -354,8 +374,8 @@ const provider = defineProvider<SandboxInstance, TangleConfig>({
       getInstance: (sandbox) => sandbox,
 
       filesystem: {
-        readFile: (sandbox, path) => sandbox.read(path),
-        writeFile: async (sandbox, path, content) => { await sandbox.write(path, content); },
+        readFile: readText,
+        writeFile: writeText,
         mkdir: (sandbox, path) => sandbox.fs.mkdir(path, { recursive: true }),
         readdir: async (sandbox, path): Promise<FileEntry[]> => (await sandbox.fs.list(path)).map((entry) => ({
           name: entry.name,
