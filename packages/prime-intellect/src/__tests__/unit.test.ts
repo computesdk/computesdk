@@ -3,9 +3,11 @@
  * sandbox gateway (no API keys, no real sandboxes).
  */
 import type http from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { connectServerStream, encodeStartRequest } from '../connect';
 import {
   apiError,
+  commandStreamBackstopMs,
   createBody,
   expiresAt,
   infoStatus,
@@ -320,6 +322,98 @@ describe('commands (ConnectRPC CommandSession/Start)', () => {
     const result = await (await provider(stub).instances.create()).runCommand('echo ok');
     expect(result.stdout).toBe('ok');
     expect(stub.requests.filter(r => r.path === `/api/v1/sandbox/${ID}/auth`)).toHaveLength(2);
+  });
+
+  it('refreshes the token on a JSON 401 the gateway words as { error: "unauthorized" }', async () => {
+    let calls = 0;
+    const stub = await world({
+      start: (_req, res) => {
+        calls++;
+        if (calls === 1) return json(res, 401, { error: 'unauthorized', message: 'token expired' });
+        return stream(res, [stdoutEvent('ok', 1), endEvent(0), endOfStream()]);
+      },
+    });
+    const result = await (await provider(stub).instances.create()).runCommand('echo ok');
+    expect(result.stdout).toBe('ok');
+    expect(calls).toBe(2);
+    expect(stub.requests.filter(r => r.path === `/api/v1/sandbox/${ID}/auth`)).toHaveLength(2);
+  });
+
+  it('maps a failed unauthenticated retry through the sandbox state (preemption)', async () => {
+    let calls = 0;
+    const gpu = { gpuCount: 1, gpuType: 'H100_80GB' };
+    const stub = await world({
+      created: gpu,
+      get: () => (calls >= 2 ? sandbox({ ...gpu, status: 'TERMINATED', errorType: 'PREEMPTED', terminationReason: 'platform_interrupted' }) : sandbox(gpu)),
+      start: (_req, res) => {
+        calls++;
+        if (calls === 1) return json(res, 401, { code: 'unauthenticated', message: 'token expired' });
+        return json(res, 404, { code: 'not_found', message: 'sandbox gone' });
+      },
+    });
+    const instance = await provider(stub).instances.create({ gpuClass: { model: 'h100', spot: true } });
+    const error = await instance.runCommand('python train.py').catch(e => e);
+    expect(error).toBeInstanceOf(PrimeIntellectSandboxNotRunningError);
+    expect(error).toMatchObject({ preempted: true, errorType: 'PREEMPTED' });
+  });
+
+  it('maps a retry the gateway still rejects to a PrimeIntellectApiError, not a raw ConnectRpcError', async () => {
+    const stub = await world({ start: (_req, res) => json(res, 401, { code: 'unauthenticated', message: 'still expired' }) });
+    const error = await (await provider(stub).instances.create()).runCommand('true').catch(e => e);
+    expect(error).toBeInstanceOf(PrimeIntellectApiError);
+    expect(error).toMatchObject({ status: 401, code: 'unauthenticated', message: expect.stringContaining('still expired') });
+  });
+
+  it('bounds the stream with a client-side signal past the command deadline, clamped to a timer', async () => {
+    expect(commandStreamBackstopMs(12_345)).toBe(42_345);
+    expect(commandStreamBackstopMs(9_999_999_999)).toBe(2_147_483_647);
+    expect(commandStreamBackstopMs(2_147_483_647)).toBe(2_147_483_647);
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      const stub = await world();
+      const instance = await provider(stub).instances.create();
+      await instance.runCommand('true', { timeout: 12_345 });
+      await instance.runCommand('true', { timeout: 9_999_999_999 });
+      const args = timeout.mock.calls.map(call => call[0]);
+      expect(args).toContain(42_345);
+      expect(args).toContain(2_147_483_647);
+      expect(args.every(ms => ms <= 2_147_483_647)).toBe(true);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('gives up on a stalled stream when the backstop fires, as a retryable command_stream_timeout', async () => {
+    const stub = await world({
+      // Headers and one event, then nothing: no end-of-stream ever comes.
+      start: (_req, res) => { res.writeHead(200, { 'Content-Type': 'application/connect+proto' }); res.write(startEvent(1)); },
+    });
+    const instance = await provider(stub).instances.create({ timeout: 600_000 });
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => real(ms === commandStreamBackstopMs(1_000) ? 100 : ms));
+    try {
+      const started = Date.now();
+      const error = await instance.runCommand('sleep 999', { timeout: 1_000 }).catch(e => e);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(error).toBeInstanceOf(PrimeIntellectApiError);
+      expect(error).toMatchObject({ status: 504, code: 'command_stream_timeout', retryable: true });
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('connectServerStream rejects cleanly when its signal aborts mid-stream', async () => {
+    const stub = await startStub((_req, res) => { res.writeHead(200, { 'Content-Type': 'application/connect+proto' }); res.write(keepaliveEvent()); });
+    stubs.push(stub);
+    const events: string[] = [];
+    const error = await connectServerStream({
+      url: `${stub.baseUrl}/command_session.CommandSession/Start`, token: 't', timeoutMs: 1_000, userAgent: 'test',
+      request: encodeStartRequest({ cmd: '/bin/sh', args: [], sessionUuid: 'u' }),
+      onEvent: event => events.push(event.kind), signal: AbortSignal.timeout(100),
+    }).catch(e => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(['AbortError', 'TimeoutError']).toContain(error.name);
+    expect(events).toEqual(['keepalive']);
   });
 
   it('turns a Connect end-of-stream error into an API error', async () => {

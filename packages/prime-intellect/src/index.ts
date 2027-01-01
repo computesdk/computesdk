@@ -454,6 +454,16 @@ export function commandSpec(command: string, options?: RunCommandOptions): { cmd
   };
 }
 
+/** Extra time past a command's own deadline before the adapter gives up on its stream. */
+export const COMMAND_STREAM_BACKSTOP_MARGIN_MS = 30_000;
+/** `AbortSignal.timeout` overflows (and fires at once) above 2^31-1 ms. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** The client-side deadline for a command stream: its timeout plus a margin, clamped to what a timer can hold. */
+export function commandStreamBackstopMs(timeoutMs: number): number {
+  return Math.min(timeoutMs + COMMAND_STREAM_BACKSTOP_MARGIN_MS, MAX_TIMER_MS);
+}
+
 async function runCommandOnce(sandbox: PrimeIntellectSandbox, command: string, options: RunCommandOptions | undefined, sessionUuid: string, refresh: boolean): Promise<{ stdout: Buffer[]; stderr: Buffer[]; end?: CommandEnd; events: number }> {
   const auth = await gatewayAuth(sandbox, refresh);
   const stdout: Buffer[] = [];
@@ -466,6 +476,9 @@ async function runCommandOnce(sandbox: PrimeIntellectSandbox, command: string, o
     token: auth.token,
     request: encodeStartRequest({ ...commandSpec(command, options), sessionUuid }),
     timeoutMs,
+    // Backstop in case the gateway never sends end-of-stream (a stalled proxy or
+    // half-open connection): Connect-Timeout-Ms only tells the server.
+    signal: AbortSignal.timeout(commandStreamBackstopMs(timeoutMs)),
     userAgent: USER_AGENT,
     onEvent: (event) => {
       events++;
@@ -492,7 +505,11 @@ async function runCommand(sandbox: PrimeIntellectSandbox, command: string, optio
   } catch (error) {
     // A token Prime no longer accepts: refresh once. Start is idempotent by session_uuid.
     if (error instanceof ConnectRpcError && error.code === 'unauthenticated') {
-      result = await runCommandOnce(sandbox, command, options, sessionUuid, true);
+      try {
+        result = await runCommandOnce(sandbox, command, options, sessionUuid, true);
+      } catch (retryError) {
+        throw await commandError(sandbox, retryError);
+      }
     } else {
       throw await commandError(sandbox, error);
     }
@@ -518,6 +535,10 @@ async function commandError(sandbox: PrimeIntellectSandbox, error: unknown): Pro
     const data = await fetchSandbox(sandbox, sandbox.id).catch(() => null);
     if (data && TERMINAL.has(data.status)) return notRunningError({ ...data, spot: sandbox.data.spot });
     if (!data) return new PrimeIntellectApiError(404, `Prime Intellect sandbox ${sandbox.id} not found`, 'sandbox_not_found');
+  }
+  // The stream backstop fired: the gateway never finished the stream.
+  if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+    return new PrimeIntellectApiError(504, `Prime Intellect command stream on sandbox ${sandbox.id} did not finish before the client-side deadline (no end-of-stream from the gateway)`, 'command_stream_timeout', undefined, true);
   }
   if (error instanceof ConnectRpcError) {
     return new PrimeIntellectApiError(error.httpStatus ?? 502, `Prime Intellect command on sandbox ${sandbox.id} failed (${error.code}): ${error.message}`, error.code);

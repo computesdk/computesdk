@@ -239,10 +239,12 @@ export class EnvelopeReader {
 
 function parseConnectError(text: string, httpStatus?: number): ConnectRpcError {
   try {
-    const parsed = JSON.parse(text) as { code?: unknown; message?: unknown; error?: { code?: unknown; message?: unknown } };
-    const body = parsed.error ?? parsed;
-    const code = typeof body.code === 'string' ? body.code : 'unknown';
-    const message = typeof body.message === 'string' ? body.message : text;
+    const parsed = JSON.parse(text) as { code?: unknown; message?: unknown; error?: unknown };
+    // Connect errors are `{ code, message }`; the gateway also answers `{ error: "<code>", message }`.
+    const body = parsed.error !== null && typeof parsed.error === 'object' ? parsed.error as { code?: unknown; message?: unknown } : parsed;
+    // A 401 is the token, whatever the body calls it, so the caller refreshes it.
+    const code = typeof body.code === 'string' ? body.code : (httpStatus === 401 ? 'unauthenticated' : 'unknown');
+    const message = typeof body.message === 'string' ? body.message : (typeof parsed.message === 'string' ? parsed.message : text);
     return new ConnectRpcError(code, message, httpStatus);
   } catch {
     return new ConnectRpcError(httpStatus === 401 ? 'unauthenticated' : 'unknown', text || `HTTP ${httpStatus}`, httpStatus);
