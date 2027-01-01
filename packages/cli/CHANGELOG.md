@@ -1,5 +1,20 @@
 # @computesdk/cli
 
+## 2.9.0
+
+### Minor Changes
+
+- 82581e6: Add `compute init`: one command that sets ComputeSDK up for the agents on this machine. It signs in with the device flow (or reuses a stored login or `COMPUTE_API_KEY`), detects Claude Code, Codex, Cursor and Factory Droid and adds the ComputeSDK MCP server to each (through `claude mcp add` / `droid mcp add`, or a merge into Cursor's `mcp.json` and Codex's `config.toml` that touches only the `computesdk` entry), and installs the `sandbox-router`, `compute-sandboxes-cli` and `compute-actions-cli` skills. Agents can run it too: `--yes`, `--client`, `--scope user|project`, `--auth oauth|api-key`, `--no-login` / `--no-mcp` / `--no-skills`, `--dry-run` and `--json`. With `--json` it never prompts; a sign-in it can't finish alone answers `auth.status: "pending"` with the URL and code, and `compute init --json --wait` completes it.
+
+### Patch Changes
+
+- 11fef54: A platform sandbox's `os` (`linux` or `macos`) is on `SandboxSummary` and `SandboxDetail`, as the platform now reports it on every sandbox; it is absent from older servers. On the CLI, `compute sandboxes options --os macos` lists only providers that boot macOS, with Mac sizes at Mac prices (`--os linux`, or none, lists Linux), size columns run smallest first including `2xlarge` and `3xlarge`, and `sandboxes get` and `list` say `macOS` on a Mac.
+- 37831bf: Windows sandboxes: `os: 'windows'` is a standard OS. AWS EC2 boots it from a Windows Server AMI and runs commands through SSM `AWS-RunPowerShellScript`; Namespace boots bare Windows Server machines on amd64 (`shape.os: "windows"`). Windows instances run PowerShell, with a PowerShell filesystem fallback (`PowerShellFileSystem`) and the new `InstanceMethods.shell` hook. The CLI takes `--os windows`.
+- Updated dependencies [11fef54]
+- Updated dependencies [37831bf]
+  - computesdk@4.2.10
+  - @computesdk/platform@0.2.39
+
 ## 2.8.9
 
 ### Patch Changes
