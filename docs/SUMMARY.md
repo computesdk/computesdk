@@ -98,6 +98,7 @@
   * [Lizard](providers/lizard.md)
   * [LumiCage](providers/lumicage.md)
   * [Luxor](providers/luxor.md)
+  * [MacSwarm](providers/macswarm.md)
   * [Maritime](providers/maritime.md)
   * [Microsandbox](providers/microsandbox.md)
   * [MIOSA](providers/miosa.md)
