@@ -7,7 +7,7 @@ For a 72-hour placement request, use `minLifetimeMs: 259_200_000`. An unknown li
 A dash in the default column means the adapter publishes no default. Pause and resume describe method availability. The adapter source documents which state survives and which instance options affect support.
 
 <!-- lifetimes-table:start -->
-The SDK has 92 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 29 declare a finite limit, 50 declare no cap, and 13 still have an unresolved limit.
+The SDK has 93 direct sandbox adapter declarations and 1 hosted router declaration. Of the direct adapters, 30 declare a finite limit, 50 declare no cap, and 13 still have an unresolved limit.
 
 | Adapter | Declared maximum | Declared default | Extend | Pause and resume | 72-hour SDK check | One command |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -67,6 +67,7 @@ The SDK has 92 direct sandbox adapter declarations and 1 hosted router declarati
 | [lumicage](../../packages/lumicage/src/metadata.ts#L41) | 1 h | 5 min | Yes | Yes | Excluded | Unknown |
 | [luxor](../../packages/luxor/src/metadata.ts#L102) | No cap | 30 min | Yes | Yes | Eligible | Unknown |
 | [maritime](../../packages/maritime/src/index.ts#L379) | No cap | — | — | Yes | Eligible | 1 h |
+| [medo](../../packages/medo/src/metadata.ts#L334) | 1 d | 5 min | Yes | Yes | Excluded | No cap |
 | [microsandbox](../../packages/microsandbox/src/metadata.ts#L57) | No cap | — | — | Yes | Eligible | Unknown |
 | [miosa](../../packages/miosa/src/metadata.ts#L188) | No cap | 5 min | — | Yes | Eligible | Unknown (untimed 30 s) |
 | [modal](../../packages/modal/src/metadata.ts#L48) | 1 d | 5 min | — | — | Excluded | Unknown |
