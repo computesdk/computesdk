@@ -1,11 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync, existsSync, lstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Command } from 'commander';
 import { registerInitCommand, renderInit, runInit, skillsCommand, type AuthState, type InitDeps, type InitOpts } from '../init.js';
 import type { LoginOptions } from '../login.js';
-import { detectClients, findTomlTable, parseClientList, upsertCodexToml, type InitHost, type RunResult } from '../init-clients.js';
+import { atomicWrite, detectClients, findTomlTable, parseClientList, spawnSpec, upsertCodexToml, type InitHost, type RunResult } from '../init-clients.js';
 
 const URL_ = 'https://platform.computesdk.com/mcp';
 let home: string;
@@ -90,6 +90,30 @@ describe('compute init — sign-in', () => {
     expect(result.nextSteps[0]).toBe(`Open ${pending.verificationUrl} and confirm code ABCD, then run: compute init --json --wait`);
     expect(result.clients.map((c) => [c.id, c.status])).toEqual([['cursor', 'added']]);
     expect(result.ok).toBe(true);
+  });
+
+  it('without a TTY (CI, an agent that forgot --json) it never blocks on the device flow: pending, then --wait', async () => {
+    const pending = { verificationUrl: 'https://platform.computesdk.com/device?user_code=WXYZ', code: 'WXYZ', expiresAt: '2027-01-01T00:00:00.000Z' };
+    const d = deps({ auth: { status: 'signed-out' } });
+    d.loginMock.mockImplementation(async (o: LoginOptions) => { o.onPending?.(pending); });
+    const result = await runInit({ json: false, yes: true, client: 'none', skills: false }, d);
+    expect(d.loginMock).toHaveBeenCalledTimes(1);
+    expect(d.loginMock).toHaveBeenCalledWith(expect.objectContaining({ json: true, wait: false, silent: true }));
+    expect(result.auth).toMatchObject({ status: 'pending', login: pending, resume: 'compute init --wait' });
+    expect(result.nextSteps[0]).toBe(`Open ${pending.verificationUrl} and confirm code WXYZ, then run: compute init --wait`);
+
+    const waited = deps({ auth: [{ status: 'signed-out' }, { status: 'signed-in', organization: 'acme', via: 'login' }] });
+    const after = await runInit({ json: false, yes: true, wait: true, client: 'none', skills: false }, waited);
+    expect(waited.loginMock).toHaveBeenCalledWith(expect.objectContaining({ json: true, wait: true, silent: true }));
+    expect(after.auth.status).toBe('signed-in');
+  });
+
+  it('at a terminal it runs the device flow and waits, as compute login does', async () => {
+    const d = deps({ auth: [{ status: 'signed-out' }, { status: 'signed-in', organization: 'acme', via: 'login' }], interactive: true });
+    const result = await runInit({ yes: true, client: 'none', skills: false }, d);
+    expect(d.loginMock).toHaveBeenCalledWith(expect.not.objectContaining({ wait: false }));
+    expect(d.loginMock.mock.calls[0][0].silent).toBe(false);
+    expect(result.auth.status).toBe('signed-in');
   });
 
   it('--json --wait finishes the pending sign-in', async () => {
@@ -292,6 +316,58 @@ describe('compute init — interactive', () => {
     expect(clients).not.toHaveBeenCalled();
     expect(confirm).not.toHaveBeenCalled();
     expect(result.clients[0].status).toBe('added');
+  });
+});
+
+describe('writing config files', () => {
+  it('writes through a symlinked config (stow, chezmoi) instead of replacing the link', () => {
+    const dotfiles = join(cwd, 'dotfiles');
+    mkdirSync(dotfiles);
+    const real = join(dotfiles, 'mcp.json');
+    writeFileSync(real, '{}\n');
+    mkdirSync(join(home, '.cursor'));
+    const link = join(home, '.cursor', 'mcp.json');
+    symlinkSync(real, link);
+    atomicWrite(link, '{"mcpServers":{}}\n');
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(link)).toBe(real);
+    expect(readFileSync(real, 'utf8')).toBe('{"mcpServers":{}}\n');
+  });
+
+  it('Cursor through a symlinked mcp.json keeps the link', async () => {
+    const real = join(cwd, 'cursor-mcp.json');
+    writeFileSync(real, '{"mcpServers":{"other":{"url":"https://x"}}}\n');
+    mkdirSync(join(home, '.cursor'));
+    symlinkSync(real, join(home, '.cursor', 'mcp.json'));
+    const result = await runInit({ ...base, client: 'cursor', skills: false }, deps());
+    expect(result.clients[0].status).toBe('added');
+    expect(lstatSync(join(home, '.cursor', 'mcp.json')).isSymbolicLink()).toBe(true);
+    expect(Object.keys(json(real).mcpServers)).toEqual(['other', 'computesdk']);
+  });
+});
+
+describe('spawning client CLIs', () => {
+  const args = ['mcp', 'add', '--transport', 'http', '--scope', 'user', 'computesdk', URL_];
+  it('runs the program itself, never a shell, off Windows and for a Windows .exe', () => {
+    expect(spawnSpec('/usr/local/bin/claude', args, 'darwin')).toEqual({ file: '/usr/local/bin/claude', args, verbatim: false });
+    expect(spawnSpec('C:\\tools\\droid.exe', args, 'win32')).toEqual({ file: 'C:\\tools\\droid.exe', args, verbatim: false });
+  });
+
+  it('on Windows a .cmd shim runs through cmd.exe /d /s /c with the path quoted (Node refuses to spawn .cmd directly)', () => {
+    const bin = 'C:\\Users\\Ada Lovelace\\AppData\\Roaming\\npm\\claude.cmd';
+    expect(spawnSpec(bin, args, 'win32', 'C:\\Windows\\system32\\cmd.exe')).toEqual({
+      file: 'C:\\Windows\\system32\\cmd.exe',
+      args: ['/d', '/s', '/c', `""${bin}" mcp add --transport http --scope user computesdk ${URL_}"`],
+      verbatim: true,
+    });
+    expect(spawnSpec('C:\\npm\\npx.CMD', skillsCommand('user').slice(1), 'win32')).not.toHaveProperty('error');
+  });
+
+  it('on Windows refuses anything cmd.exe would re-interpret, rather than run it', () => {
+    for (const bad of ['https://x.computesdk.com/mcp?a=1&b=2', 'a|b', '"quoted"', '%PATH%', 'a^b', 'a b', '(x)']) {
+      expect(spawnSpec('C:\\npm\\claude.cmd', ['mcp', 'add', bad], 'win32')).toHaveProperty('error');
+    }
+    expect(spawnSpec('C:\\100%\\claude.cmd', ['mcp'], 'win32')).toHaveProperty('error');
   });
 });
 

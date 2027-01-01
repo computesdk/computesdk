@@ -10,7 +10,7 @@
  * Everything reaches the machine through `InitHost`, so tests run it against
  * a temp home directory and a fake process runner.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -296,12 +296,15 @@ export interface ClientResult {
   detail?: string;
 }
 
-function atomicWrite(path: string, content: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const mode = existsSync(path) ? statSync(path).mode & 0o777 : 0o644;
-  const tmp = `${path}.${process.pid}.computesdk-tmp`;
+/** Write via a temp file and rename. A symlinked config (stow, chezmoi, …) is
+ *  written through to its target, so the link and the dotfiles repo stay. */
+export function atomicWrite(path: string, content: string): void {
+  const target = existsSync(path) ? realpathSync(path) : path;
+  mkdirSync(dirname(target), { recursive: true });
+  const mode = existsSync(target) ? statSync(target).mode & 0o777 : 0o644;
+  const tmp = `${target}.${process.pid}.computesdk-tmp`;
   writeFileSync(tmp, content, { mode });
-  renameSync(tmp, path);
+  renameSync(tmp, target);
 }
 
 /** `text` with the computesdk table set to `url` (and the bearer env var for API-key auth). */
@@ -384,10 +387,35 @@ export function whichOnPath(bin: string, env: NodeJS.ProcessEnv = process.env): 
   return null;
 }
 
-/** Runs a program with arguments, never through a shell, with a timeout. */
+/** Arguments cmd.exe passes through untouched inside double quotes. */
+const CMD_SAFE_ARG = /^[\w@+:./\\-]+$/;
+
+export type SpawnSpec = { file: string; args: string[]; verbatim: boolean } | { error: string };
+
+/**
+ * How to start `bin`. On Windows, npm installs `claude`, `droid` and `npx` as
+ * `.cmd` shims, and Node refuses to spawn `.cmd`/`.bat` without a shell
+ * (CVE-2024-27980), so those run as `cmd.exe /d /s /c "…"`. cmd.exe re-parses
+ * that line, so only arguments with no cmd metacharacters are allowed through;
+ * anything else is refused, and the caller prints the command to run by hand.
+ * Everywhere else: the program itself, never a shell.
+ */
+export function spawnSpec(bin: string, args: string[], platform: NodeJS.Platform = process.platform, comspec = process.env.ComSpec ?? 'cmd.exe'): SpawnSpec {
+  if (platform !== 'win32' || !/\.(cmd|bat)$/i.test(bin)) return { file: bin, args, verbatim: false };
+  if (/["%!^\r\n]/.test(bin)) return { error: `refusing to run ${bin} through cmd.exe: unsafe characters in its path` };
+  const unsafe = args.find((a) => !CMD_SAFE_ARG.test(a));
+  if (unsafe !== undefined) return { error: `refusing to pass ${JSON.stringify(unsafe)} through cmd.exe` };
+  return { file: comspec, args: ['/d', '/s', '/c', `""${bin}" ${args.join(' ')}"`], verbatim: true };
+}
+
+/** Runs a program with arguments, never through a shell (cmd.exe only for a Windows .cmd shim), with a timeout. */
 export function runProcess(bin: string, args: string[], opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<RunResult> {
+  const spec = spawnSpec(bin, args);
+  if ('error' in spec) return Promise.resolve({ code: null, stdout: '', stderr: spec.error });
   return new Promise((resolve) => {
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: opts.env ?? process.env, timeout: opts.timeoutMs ?? 60_000 });
+    const child = spawn(spec.file, spec.args, {
+      stdio: ['ignore', 'pipe', 'pipe'], env: opts.env ?? process.env, timeout: opts.timeoutMs ?? 60_000, windowsVerbatimArguments: spec.verbatim,
+    });
     let stdout = '';
     let stderr = '';
     child.stdout?.on('data', (d: Buffer) => { stdout += d.toString(); });

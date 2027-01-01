@@ -8,7 +8,7 @@
  *   3. install or update the ComputeSDK agent skills with the skills CLI;
  *   4. print what changed and the exact next steps.
  *
- * Agents: `--json` never prompts. A sign-in it can't finish alone answers
+ * Agents: `--json` (or no TTY / CI) never prompts or blocks. A sign-in it can't finish alone answers
  * `auth.status: "pending"` with the URL and code to show the user; run it
  * again with `--wait` once they approve. `--dry-run` changes nothing.
  */
@@ -65,6 +65,8 @@ export interface AuthState {
   organization?: string;
   via?: 'api-key' | 'login';
   login?: PendingSignIn;
+  /** For `pending`: the command that finishes the sign-in once the user approves. */
+  resume?: string;
   detail?: string;
 }
 
@@ -135,15 +137,18 @@ async function authStep(opts: InitOpts, deps: InitDeps, base: string): Promise<A
   const current = await deps.checkAuth(opts);
   if (current.status === 'signed-in' || current.status === 'failed') return current;
   if (opts.dryRun) return { status: 'planned', detail: 'would sign in with the device flow' };
-  const loginOpts: LoginOptions = { baseUrl: base, org: opts.org, browser: opts.browser, silent: !deps.interactive && !!opts.json };
+  // Only a person at a terminal can approve a sign-in while init waits. With
+  // --json, no TTY or CI, nobody may be watching, so hand back the URL and code
+  // and carry on; --wait finishes it once they approve.
+  const loginOpts: LoginOptions = { baseUrl: base, org: opts.org, browser: opts.browser, silent: !deps.interactive };
+  const resume = `compute init ${opts.json ? '--json ' : ''}--wait`;
   try {
-    if (deps.interactive || !opts.json) {
+    if (deps.interactive) {
       await deps.login(loginOpts);
     } else if (!opts.wait) {
-      // An agent can't approve its own sign-in: hand back the URL and code.
       let pending: PendingSignIn | undefined;
       await deps.login({ ...loginOpts, json: true, wait: false, onPending: (info) => { pending = info; } });
-      return { status: 'pending', login: pending, detail: 'show the URL and code to the user; once they approve, run compute init --json --wait' };
+      return { status: 'pending', login: pending, resume, detail: `show the URL and code to the user; once they approve, run ${resume}` };
     } else {
       try {
         await deps.login({ ...loginOpts, json: true, wait: true });
@@ -152,7 +157,9 @@ async function authStep(opts: InitOpts, deps: InitDeps, base: string): Promise<A
         // Nothing to finish: start one and wait, printing the URL for whoever watches stderr.
         await deps.login({
           ...loginOpts,
-          onPending: (info) => process.stderr.write(`${JSON.stringify({ signIn: info })}\n`),
+          onPending: (info) => process.stderr.write(opts.json
+            ? `${JSON.stringify({ signIn: info })}\n`
+            : `Open ${info.verificationUrl} and confirm code ${info.code}; waiting for approval…\n`),
         });
       }
     }
@@ -187,7 +194,7 @@ function nextSteps(result: Omit<InitResult, 'nextSteps' | 'ok'>): string[] {
   const steps: string[] = [];
   const { auth, clients, skills } = result;
   if (auth.status === 'pending' && auth.login) {
-    steps.push(`Open ${auth.login.verificationUrl} and confirm code ${auth.login.code}, then run: compute init --json --wait`);
+    steps.push(`Open ${auth.login.verificationUrl} and confirm code ${auth.login.code}, then run: ${auth.resume ?? 'compute init --wait'}`);
   } else if (auth.status === 'signed-out' || auth.status === 'skipped') {
     steps.push(`Sign the CLI in: compute login (or set ${API_KEY_ENV} to an org API key from Settings → API keys).`);
   } else if (auth.status === 'failed') {
@@ -336,7 +343,7 @@ export function registerInitCommand(program: Command): void {
     .option('--no-login', 'skip signing the CLI in')
     .option('--no-mcp', 'skip the MCP client config')
     .option('--no-skills', 'skip installing the agent skills')
-    .option('--wait', 'with --json: wait for the pending sign-in to be approved')
+    .option('--wait', 'without a TTY or with --json: wait for the pending sign-in to be approved')
     .option('--no-browser', 'print the sign-in URL instead of opening a browser')
     .option('--dry-run', 'print what init would do; change nothing')
     .option('--api-key <key>').option('--base-url <url>', 'platform URL (default https://platform.computesdk.com)').option('--org <slug>')
