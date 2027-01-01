@@ -1,0 +1,215 @@
+// ABOUTME: The public Anyscale Sandboxes data plane API: SandboxGateway (create, get, terminate) and SandboxSession (exec,
+// ABOUTME: files, connect), on sandbox.<region>.anyscale.com. Shaped like the design doc's 6.2; field numbers match it.
+syntax = "proto3";
+
+package anyscale.sandbox.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/anyscale/product/go/infra/sandbox/sbxgateway/sbxapi";
+
+// SandboxGateway admits and places sandboxes. Callers authenticate with an
+// Anyscale token in the authorization metadata ("Bearer <token>").
+service SandboxGateway {
+  // Create admits a sandbox under its profile, places it on a host and
+  // returns once it can run commands.
+  rpc Create(CreateRequest) returns (SandboxHandle);
+  // Get returns a sandbox's state and, while it is ready, a handle with a new
+  // token, so another process can reach it. Any credential of the sandbox's
+  // project that allows its profile may call it.
+  rpc Get(SandboxRef) returns (SandboxStatus);
+  // Terminate ends a sandbox. Terminating one that is already gone succeeds.
+  rpc Terminate(SandboxRef) returns (TerminateResponse);
+}
+
+// SandboxSession carries calls on one running sandbox, served by session
+// proxies. Callers authenticate with the handle's token in the authorization
+// metadata ("Bearer <token>").
+service SandboxSession {
+  // Exec runs one process. The first message must carry start; later ones
+  // carry stdin, and close_stdin or the caller's half-close closes it. Output
+  // streams back as raw bytes as the process writes it; one exit message ends
+  // it.
+  rpc Exec(stream ExecIn) returns (stream ExecOut);
+  // ReadFile streams a file from the sandbox.
+  rpc ReadFile(FileRef) returns (stream Chunk);
+  // WriteFile writes a file. The first message must carry start; later ones
+  // carry data. The file appears only once the stream completes.
+  rpc WriteFile(stream FileChunk) returns (WriteResult);
+  // Connect opens a TCP connection to a port on the sandbox's 127.0.0.1. The
+  // first message must carry start; later ones carry data, and closing the
+  // send side half-closes the connection. connected comes first, then the
+  // sandbox's data, then eof once it closes its side.
+  rpc Connect(stream PortIn) returns (stream PortOut);
+}
+
+message Timeouts {
+  // Hard limit on the sandbox's life; may only tighten the profile's.
+  uint32 lifetime_s = 1;
+  // Upper bound for any one exec; may only tighten the profile's.
+  uint32 exec_max_s = 2;
+}
+
+message CreateRequest {
+  // A profile of the caller's sandbox policy.
+  string profile = 1;
+  // An image reference (tag or digest) the profile allows; empty means the profile's own image.
+  string image = 2;
+  reserved 3;
+  Timeouts timeouts = 4;
+  reserved 5 to 10;
+}
+
+message SandboxHandle {
+  string sandbox_id = 1;
+  string region = 2;
+  // Where to send SandboxSession calls, as host:port.
+  string session_endpoint = 3;
+  // Authorizes SandboxSession calls on this sandbox until it ends.
+  string token = 4;
+  reserved 5;
+  // Request fields lowered to the profile's limits.
+  repeated string clamped_fields = 6;
+}
+
+message SandboxRef {
+  string sandbox_id = 1;
+}
+
+message TerminateResponse {}
+
+enum SandboxState {
+  SANDBOX_STATE_UNSPECIFIED = 0;
+  SANDBOX_STATE_STARTING = 1;
+  SANDBOX_STATE_READY = 2;
+  reserved 3 to 5;
+  SANDBOX_STATE_ENDED = 6;
+}
+
+// EndReason says why a sandbox ended.
+enum EndReason {
+  END_REASON_UNSPECIFIED = 0;
+  // A caller terminated it.
+  END_REASON_TERMINATED = 1;
+  END_REASON_LIFETIME = 2;
+  reserved 3;
+  // It didn't start within its profile's startup limit.
+  END_REASON_STARTUP = 4;
+  reserved 5;
+  // Its host or its VM failed.
+  END_REASON_LOST = 6;
+  // It broke an abuse rule.
+  END_REASON_SUSPENDED = 7;
+}
+
+message SandboxStatus {
+  string sandbox_id = 1;
+  SandboxState state = 2;
+  // Set once the sandbox has ended.
+  EndReason end_reason = 3;
+  string profile = 4;
+  reserved 5, 6;
+  google.protobuf.Timestamp created_at = 7;
+  // Set once the sandbox has ended.
+  google.protobuf.Timestamp ended_at = 8;
+  // Set only while the sandbox is ready.
+  SandboxHandle handle = 9;
+}
+
+message ExecStart {
+  string sandbox_id = 1;
+  repeated string argv = 2;
+  // Zero means the sandbox's exec limit.
+  int64 timeout_ms = 3;
+}
+
+message ExecIn {
+  oneof input {
+    // Only in the first message.
+    ExecStart start = 1;
+    bytes stdin = 2;
+    bool close_stdin = 3;
+  }
+}
+
+// ExitReason says why a process ended.
+enum ExitReason {
+  EXIT_REASON_UNSPECIFIED = 0;
+  // The process exited on its own; exit_code is set.
+  EXIT_REASON_EXITED = 1;
+  // A signal killed the process; signal is set.
+  EXIT_REASON_SIGNALED = 2;
+  // The exec timeout fired; the process tree was killed.
+  EXIT_REASON_TIMEOUT = 3;
+  // The sandbox's OOM killer ended the process.
+  EXIT_REASON_OOM = 4;
+}
+
+message ExitStatus {
+  ExitReason reason = 1;
+  int32 exit_code = 2;
+  int32 signal = 3;
+}
+
+message ExecOut {
+  oneof output {
+    bytes stdout = 1;
+    bytes stderr = 2;
+    ExitStatus exit = 3;
+  }
+}
+
+message FileRef {
+  string sandbox_id = 1;
+  // Absolute path in the sandbox.
+  string path = 2;
+}
+
+message Chunk {
+  bytes data = 1;
+}
+
+message FileTarget {
+  string sandbox_id = 1;
+  // Absolute path in the sandbox; parent directories are created.
+  string path = 2;
+  // Permission bits; zero means 0644.
+  uint32 mode = 3;
+}
+
+message FileChunk {
+  oneof input {
+    // Only in the first message.
+    FileTarget start = 1;
+    bytes data = 2;
+  }
+}
+
+message WriteResult {
+  // Bytes written.
+  int64 size = 1;
+}
+
+message PortTarget {
+  string sandbox_id = 1;
+  // 1 to 65535.
+  uint32 port = 2;
+}
+
+message PortIn {
+  oneof input {
+    // Only in the first message.
+    PortTarget start = 1;
+    bytes data = 2;
+  }
+}
+
+message PortOut {
+  oneof output {
+    // The port took the connection; only in the first message.
+    bool connected = 1;
+    bytes data = 2;
+    // The sandbox closed its side; the caller may still send.
+    bool eof = 3;
+  }
+}
