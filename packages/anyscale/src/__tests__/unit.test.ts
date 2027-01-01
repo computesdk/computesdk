@@ -241,6 +241,24 @@ describe('sizeClass and profileTokens', () => {
     expect(await anyscale(PROJECTS).instances.getById('sb-c1-0a000001-nowhere')).toBeNull();
     expect(gatewayCalls()).toEqual([['get', 'Bearer caller-token'], ['get', 'Bearer large-token']]);
   });
+  it('goes on past a token the gateway refuses, and throws that only when no other finds the sandbox', async () => {
+    const refusals = [new ConnectError('caller: token expired', Code.Unauthenticated), new ConnectError('the credential doesn\'t allow profile "xl"', Code.PermissionDenied)];
+    for (const [at, refusal] of refusals.entries()) {
+      const refusing = (owner: string, answer: object) => async (request: { sandboxId: string }) => {
+        if (cell.calls.slice(-1)[0].auth === 'Bearer caller-token') throw refusal;
+        return ownedBy(owner, answer)(request);
+      };
+      const sandboxId = `sb-c1-0a000001-refused-${at}`;
+      cell.terminate = refusing('large-token', {});
+      await anyscale(PROJECTS).instances.destroy(sandboxId);
+      cell.terminate = refusing('nobody', {});
+      await expect(anyscale(PROJECTS).instances.destroy(sandboxId)).rejects.toMatchObject({ code: refusal.code });
+      cell.get = refusing('nobody', {});
+      await expect(anyscale(PROJECTS).instances.getById(sandboxId)).rejects.toMatchObject({ code: refusal.code });
+      cell.get = refusing('large-token', { state: SandboxState.READY, profile: 'xl', handle: handle({ sandboxId }) });
+      expect((await anyscale(PROJECTS).instances.getById(sandboxId))!.sandboxId).toBe(sandboxId);
+    }
+  });
 });
 describe('runCommand', () => {
   it('sends only the session token to the session endpoint, and only the caller token to the gateway', async () => {

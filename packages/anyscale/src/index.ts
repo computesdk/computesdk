@@ -163,7 +163,8 @@ async function unlessGone<T>(what: string, call: () => Promise<T>): Promise<T | 
 }
 /**
  * A gateway call on one sandbox, with its project's token: the one this process knows it by, else each of the config's in
- * turn, since to another project's token the gateway says there is no such sandbox. Undefined when it is gone.
+ * turn, since to another project's token the gateway says there is no such sandbox. Undefined when it is gone. A failure
+ * with one token, as when it has expired, is thrown only if no other finds the sandbox.
  */
 async function callOwner<T>(
   config: AnyscaleConfig, sandboxId: string, what: string, call: (gateway: Client<typeof SandboxGateway>, options: CallOptions) => Promise<T>,
@@ -172,10 +173,16 @@ async function callOwner<T>(
   const gateway = createClient(SandboxGateway, transport(endpoint));
   const tokens = [...new Set([token, ...Object.values(config.profileTokens ?? {}).filter(Boolean)])];
   const known = tokens.find((each) => sandboxes.has(sandboxKey(endpoint, each, sandboxId)));
+  let failure: unknown;
   for (const each of known ? [known] : tokens) {
-    const answer = await unlessGone(what, () => call(gateway, { headers: bearer(each), timeoutMs: CALL_TIMEOUT_MS }));
-    if (answer) return { answer, key: sandboxKey(endpoint, each, sandboxId) };
+    try {
+      const answer = await unlessGone(what, () => call(gateway, { headers: bearer(each), timeoutMs: CALL_TIMEOUT_MS }));
+      if (answer) return { answer, key: sandboxKey(endpoint, each, sandboxId) };
+    } catch (error) {
+      failure ??= error;
+    }
   }
+  if (failure) throw failure;
   return undefined;
 }
 /**
