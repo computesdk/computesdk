@@ -100,7 +100,7 @@ const IN_TEST = typeof process === 'undefined' || process.env?.VITEST != null;
 
 /** Global preconnect opt-out: BOXLITE_PRECONNECT=0 disables import-time and
  * per-instance pool warming regardless of config. */
-const PRECONNECT_DISABLED = process.env?.BOXLITE_PRECONNECT === '0';
+const PRECONNECT_DISABLED = typeof process !== 'undefined' && process.env?.BOXLITE_PRECONNECT === '0';
 
 
 // Transport: shared HTTP/2 session pool over node:http2 (same pattern as the
@@ -139,7 +139,9 @@ function preconnectOrigin(url: string): void {
     // Configuration and connection errors belong to the first real request.
   }
 }
-if (!IN_TEST && !PRECONNECT_DISABLED && typeof NATIVE_FETCH === 'function') preconnectOrigin(DEFAULT_BASE_URL);
+if (!IN_TEST && !PRECONNECT_DISABLED && typeof NATIVE_FETCH === 'function') {
+  preconnectOrigin((process.env?.BOXLITE_API_URL || DEFAULT_BASE_URL).replace(/\/+$/, ''));
+}
 
 interface HttpResponse {
   status: number;
