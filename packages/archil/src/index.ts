@@ -380,6 +380,25 @@ async function stopAndDeleteVm(vm: ArchilVm): Promise<void> {
   }
 }
 
+function timeoutSeconds(timeoutMs: number): number {
+  return Math.max(60, Math.ceil(timeoutMs / 1000));
+}
+
+async function setForkTimeout(vm: ArchilVm, timeoutMs: number): Promise<void> {
+  const seconds = timeoutSeconds(timeoutMs);
+  if (seconds === vm.maxTtlSeconds) return;
+  try {
+    await vm.setTimeout(seconds);
+  } catch (error) {
+    try {
+      await stopAndDeleteVm(vm);
+    } catch (cleanupError) {
+      throw new Error(`Archil fork ${vm.id} timeout update failed (${error}) and cleanup failed (${cleanupError})`);
+    }
+    throw error;
+  }
+}
+
 function toSandboxRequest(options?: ArchilCreateOptions): ArchilSandboxRequest {
   const request: ArchilSandboxRequest = {
     ...options?.sandbox,
@@ -393,8 +412,7 @@ function toSandboxRequest(options?: ArchilCreateOptions): ArchilSandboxRequest {
       options?.sandbox?.memSizeMiB,
   };
   if (options?.timeout !== undefined) {
-    // Archil accepts whole seconds and enforces a one-minute minimum.
-    request.maxTtlSeconds = Math.max(60, Math.ceil(options.timeout / 1000));
+    request.maxTtlSeconds = timeoutSeconds(options.timeout);
   } else if (options?.maxTtlSeconds !== undefined) {
     request.maxTtlSeconds = options.maxTtlSeconds;
   }
@@ -608,8 +626,8 @@ const makeProvider = (archilConfig: ArchilConfig) => defineProvider<ArchilSandbo
               : 'persistent'
             : resolved.execution;
 
-        if (options?.timeout !== undefined && (execution === 'exec' || options?.snapshotId || options?.sandboxId)) {
-          throw new Error('Archil can set a requested lifetime only when creating a fresh persistent VM');
+        if (options?.timeout !== undefined && (execution === 'exec' || options?.sandboxId)) {
+          throw new Error('Archil can set a requested lifetime only when creating or restoring a persistent VM');
         }
 
         if (options?.snapshotId && execution === 'exec') {
@@ -655,6 +673,9 @@ const makeProvider = (archilConfig: ArchilConfig) => defineProvider<ArchilSandbo
         }
         if (vm.status === 'failed') {
           throw new Error(`Archil sandbox ${vm.id} failed to start${vm.exitReason ? `: ${vm.exitReason}` : ''}`);
+        }
+        if (options?.snapshotId && options.timeout !== undefined) {
+          await setForkTimeout(vm, options.timeout);
         }
         sandboxModes.set(vm.id, 'persistent');
         return { instance: vmInstance(client, vm, resolved), instanceId: vm.id };
