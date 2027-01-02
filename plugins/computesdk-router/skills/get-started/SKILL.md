@@ -51,11 +51,13 @@ else (another language, a bigger size, no sandbox at all), do that instead.
   user an org owner or admin can add credit in the ComputeSDK dashboard, and
   that https://www.computesdk.com/pricing explains how credit works. Never
   share a checkout, top-up or billing link. Stop there.
-- `no_provider_fits`: nothing can place a small sandbox right now. Read the
-  reasons in the error, then try once more without `size` (the default,
-  `medium`). If that fails too, report the reasons and stop.
+- `no_provider_fits`: nothing can place a small sandbox right now. Show the
+  reasons in the error, then tell the user and offer to try once more without
+  `size` (the default, `medium`, at its hourly rate) with a new
+  `idempotencyKey`. If that fails too, report the reasons and stop.
 - `sandbox_url` fails because the provider has no public ingress: say so,
-  destroy the sandbox, and offer to retry with that provider in `ignore`.
+  destroy the sandbox, and offer to retry with that provider in `ignore`
+  (a new `idempotencyKey`, since the arguments changed).
 - A create that errors or times out: retry with the same `idempotencyKey`, so
   you never start a second, duplicate sandbox.
 - A 401 or 403 on the first call: the connection isn't signed in or lacks

@@ -44,7 +44,11 @@ client-side.
 - `skills/actions/` — workflow skill for the Actions (CI) tools: list
   repos/workflows/runs, tail job logs, dispatch, cancel, re-run.
 - `skills/providers/` — BYOK provider keys, status and rates (no key values
-  ever pass through chat).
+  ever pass through chat). Its "in ChatGPT these write tools aren't
+  available" note follows the platform's `CHATGPT_HIDDEN_TOOLS`
+  (`lib/mcp/chatgpt-client.ts`, benchmarks-platform#1578), which hides the
+  five provider-key, rate and concurrency writes from ChatGPT clients only;
+  update the note if that list changes.
 - `skills/benchmarks/` — read-only benchmark results and reliability.
 - Standalone SDK code-generation guidance lives in the root [skills catalog](../skills/README.md). Keep it outside the plugin package because the Claude directory treats examples that read API keys from the environment as credential reads (MCP_FORWARDS_CREDENTIAL_ENV).
 - `assets/` — `icon.png` (64px composer icon), `logo.png` and `logo-dark.png`
