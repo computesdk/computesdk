@@ -57,6 +57,7 @@ The SDK has 93 direct sandbox adapter declarations and 1 hosted router declarati
 | [just-bash](../../packages/just-bash/src/index.ts) | No cap | — | — | — | Eligible | No cap |
 | [k8s](../../packages/k8s/src/index.ts#L276) | No cap | — | — | — | Eligible | No cap |
 | [kedge](../../packages/kedge/src/index.ts#L258) | No cap | 5 min | — | Yes | Eligible | 10 min |
+| [kookabox](../../packages/kookabox/src/metadata.ts#L33) | No cap | — | Yes | Yes | Eligible | 15 min |
 | [kosa8](../../packages/kosa8/src/index.ts#L664) | No cap | — | Yes | Yes | Eligible | 90 s |
 | [kubi](../../packages/kubi/src/metadata.ts#L48) | No cap | 5 min | Yes | Yes | Eligible | 1 d |
 | [leap0](../../packages/leap0/src/metadata.ts#L68) | 8 h | 5 min | — | Yes | Excluded | 5 min |
