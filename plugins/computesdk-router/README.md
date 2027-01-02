@@ -29,24 +29,51 @@ benchmark results.
   ComputeSDK GitHub App first.
 - GPU sandboxes are pre-GA and need GPU access enabled for your organization.
 
-## Connecting
+## Install
 
-The plugin connects to one remote MCP server, `https://platform.computesdk.com/mcp`.
-The first time it's used, your agent opens a ComputeSDK sign-in in your
-browser: sign in, pick the organization to use, and approve the permissions.
-Nothing is installed or run on your computer, and no API key is stored in the
-plugin.
+In Claude Code (2.1.275 or later), install ComputeSDK from the
+`computesdk/computesdk` marketplace in one step:
+
+```
+/plugin install computesdk-router --marketplace computesdk/computesdk
+```
+
+Or add the marketplace first, then install the plugin by its ID:
+
+```
+/plugin marketplace add computesdk/computesdk
+/plugin install computesdk-router@computesdk
+```
+
+The skills then load as `/computesdk-router:get-started`,
+`/computesdk-router:sandboxes` and so on.
 
 In ChatGPT, open ComputeSDK from https://www.computesdk.com/chatgpt, then
 install and connect it.
 
-## What it does with your data
+## Connecting
 
-- Every action is a call to the ComputeSDK MCP server above, made on your
-  behalf with the permissions you approved. Commands, files and processes run
-  inside cloud sandboxes, never on your machine.
-- Sandboxes run on third-party providers chosen by ComputeSDK's router or by
-  you. Code running inside a sandbox can reach the internet.
+The plugin connects to one remote MCP server over HTTPS,
+`https://platform.computesdk.com/mcp`, run by ComputeSDK. The first time it's
+used, your agent opens a ComputeSDK OAuth sign-in in your browser: sign in,
+pick the organization to use, and approve the permissions. Your client (such
+as Claude Code) keeps the resulting OAuth token; the plugin itself stores no
+API key or other credential, reads none from your environment, and sends none
+in a header. Nothing is installed or run on your computer.
+
+## What it sends, runs and fetches
+
+- Sends: every action is a call to the ComputeSDK MCP server above, made on
+  your behalf with the permissions you approved. A call carries what the
+  agent passes to the tool, such as commands to run, file paths and file
+  contents, prompts for coding agents, and repository, workflow or run names
+  for CI. It goes only to `https://platform.computesdk.com/mcp`.
+- Runs: commands, files, processes and coding agents run inside cloud
+  sandboxes, never on your machine. Sandboxes run on third-party providers
+  chosen by ComputeSDK's router or by you.
+- Fetches: the agent gets back tool results from the same server, such as
+  command output, file contents, process status, preview URLs, CI logs and
+  benchmark results. Code running inside a sandbox can reach the internet.
 - The agent can only see sandboxes you created through a connected app such as
   ChatGPT, Claude or Cursor, never other members' sandboxes or ones made in
   the dashboard.
@@ -70,7 +97,10 @@ install and connect it.
   processes, preview URLs, pause/resume/extend, sandbox groups, templates,
   agents on sandboxes, and clean-up.
 - `actions` — CI runs, logs, dispatch, cancel and re-run.
-- `providers` — provider key status and rates.
+- `providers` — provider key status and rates. In Claude and other OAuth
+  clients it can also verify or remove a key, set or clear a custom rate, and
+  cap concurrency; in ChatGPT those five write tools are off, so manage them
+  in the ComputeSDK dashboard.
 - `benchmarks` — read benchmark results and reliability.
 
 ## Links
@@ -81,4 +111,4 @@ install and connect it.
 - Terms of service: https://www.computesdk.com/terms
 - Support: https://www.computesdk.com/support
 
-Licensed under the MIT license.
+Licensed under the MIT license: https://github.com/computesdk/computesdk/blob/main/LICENSE

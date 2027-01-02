@@ -10,9 +10,9 @@ accounts, billed from the organization's prepaid credit, or on a provider key
 the organization brought itself (BYOK), billed by that provider directly.
 Managed accounts need no setup. Adding or rotating an organization's own key
 happens in the ComputeSDK dashboard (or with `compute byok`), never in chat,
-including in ChatGPT.
+in every client.
 
-## Read
+## Read (every client)
 
 - `providers_list` — every provider the org may bring a key for: `regions`,
   the key's state (`status` connected, unconfigured or error; masked
@@ -28,10 +28,11 @@ including in ChatGPT.
 
 ## Change (owners/admins only)
 
-In ChatGPT these write tools aren't available: don't try or promise to call
-them. Tell the user that provider keys, custom reporting rates and
-concurrency limits are managed in the ComputeSDK dashboard or with
-`compute byok`. Other clients (Claude, Cursor, Codex) have them:
+These five write tools are available in Claude and the other OAuth clients
+(Cursor, Codex). They are turned off in ChatGPT: there, don't try or promise
+to call them, and tell the user that key checks and removals, custom
+reporting rates and concurrency limits are managed in the ComputeSDK
+dashboard or with `compute byok`. The read tools above work in ChatGPT too.
 
 - `providers_verify_key` places a real sandbox with the stored key to test
   it. It uses real compute: confirm first.

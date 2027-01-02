@@ -1,13 +1,16 @@
 # ComputeSDK plugin (`computesdk-router`) — development notes
 
-Maintainer notes for `plugins/computesdk-router/` (kept outside the plugin folder so the directory scan does not ship them). The user-facing description is that folder's `README.md` (Claude's directory uses it as the listing). This file is for maintainers.
+Maintainer notes for `plugins/computesdk-router/` and its Claude-only copy `plugins/computesdk-claude/` (kept outside both plugin folders so no directory scan ships them). The user-facing description is `plugins/computesdk-router/README.md`; Claude's directory shows its synced copy in `plugins/computesdk-claude/` as the listing. This file is for maintainers.
 
 Naming: the listing name is **ComputeSDK** (`extensions.com.openai.interface.displayName`, the README H1). The package ID stays `computesdk-router` in every manifest, so existing install commands (`computesdk-router@computesdk`) and skill prefixes (`/computesdk-router:sandboxes`) keep working. Don't rename it.
 
 A developer tool for running code in any sandbox provider, routing each
-sandbox and CI job across providers. This directory is the **plugin package**,
-in both the ChatGPT Agent Plugins layout and the Claude Code plugin layout:
-manifests, MCP server mappings, skills, and assets. The MCP server itself
+sandbox and CI job across providers. `plugins/computesdk-router/` is the
+**canonical plugin package**: the ChatGPT Agent Plugins layout, the Cursor
+and Devin manifests, the listing assets, and the one copy of the skills and
+README that every client uses. Claude installs from
+`plugins/computesdk-claude/`, a CI-synced Claude-only package (see
+[Claude Code](#claude-code)). The MCP server itself
 lives in the platform and serves `https://platform.computesdk.com/mcp`;
 clients authenticate to it via OAuth discovery — nothing to configure
 client-side.
@@ -24,12 +27,15 @@ client-side.
 - `mcp.json` — maps the plugin to the platform MCP server
   (`streamable-http`, Agent Plugins schema). No `headers` — auth comes
   from OAuth.
-- `.claude-plugin/plugin.json` — Claude Code manifest (name, description,
-  version, author). Only the manifest lives under `.claude-plugin/`; the
-  root `plugin.json` stays the ChatGPT/Agent Plugins manifest.
+- No `.claude-plugin/`: Claude's manifest and icon live in
+  `plugins/computesdk-claude/.claude-plugin/` (see [Claude Code](#claude-code)).
+  Don't add one here; this folder's images would get it refused by
+  Claude's directory.
 - `.mcp.json` — the same MCP server mapping in Claude's schema
-  (`type: "http"`). Both `mcp.json` and `.mcp.json` exist on purpose:
-  each client reads only its own file.
+  (`type: "http"`). Cursor reads it (`.cursor-plugin/plugin.json` points
+  at it), and it is synced to `plugins/computesdk-claude/.mcp.json` for
+  Claude. Both `mcp.json` and `.mcp.json` exist on purpose: each client
+  reads only its own file.
 - `skills/get-started/` — the onboarding skill ChatGPT runs after install:
   a hello-world web server in a small sandbox and its live preview URL
   (`sandbox_url`), the plugin's first successful use.
@@ -44,15 +50,17 @@ client-side.
 - `skills/actions/` — workflow skill for the Actions (CI) tools: list
   repos/workflows/runs, tail job logs, dispatch, cancel, re-run.
 - `skills/providers/` — BYOK provider keys, status and rates (no key values
-  ever pass through chat). Its "in ChatGPT these write tools aren't
-  available" note follows the platform's `CHATGPT_HIDDEN_TOOLS`
+  ever pass through chat). Its note that the five write tools are "turned
+  off in ChatGPT" (and available in Claude, Cursor and Codex) follows the
+  platform's `CHATGPT_HIDDEN_TOOLS`
   (`lib/mcp/chatgpt-client.ts`, benchmarks-platform#1578), which hides the
   five provider-key, rate and concurrency writes from ChatGPT clients only;
   update the note if that list changes.
 - `skills/benchmarks/` — read-only benchmark results and reliability.
 - Standalone SDK code-generation guidance lives in the root [skills catalog](../skills/README.md). Keep it outside the plugin package because the Claude directory treats examples that read API keys from the environment as credential reads (MCP_FORWARDS_CREDENTIAL_ENV).
 - `assets/` — `icon.png` (64px composer icon), `logo.png` and `logo-dark.png`
-  (320px). Final art; no screenshots (the plugin ships no UI).
+  (320px) for ChatGPT, Cursor and Devin. Final art; no screenshots (the
+  plugin ships no UI). Never synced to the Claude package.
 
 ## Local install (development)
 
@@ -97,17 +105,76 @@ marketplace, and install.
 
 ## Claude Code
 
-The same directory also loads as a Claude Code plugin. Validate and run it
-locally:
+Claude installs ComputeSDK from **`plugins/computesdk-claude/`**, a
+Claude-only copy of this folder. Claude's directory refuses a plugin folder
+that ships any image other than its icon, or text that names an image file
+(**Images or fonts that can't be checked**, `AUTO_REFUSED`). This folder
+needs `assets/*.png` and the manifests that name them for ChatGPT, Cursor and
+Devin, so Claude gets its own folder:
 
-Or install it from this repo's marketplace
-(`/plugin marketplace add computesdk/computesdk`, then
-`/plugin install computesdk-router@computesdk`).
+- `.claude-plugin/plugin.json` (kept by hand): the Claude manifest. `name`
+  stays `computesdk-router`, so `computesdk-router@computesdk` and
+  `/computesdk-router:<skill>` keep working. It also sets `displayName`
+  (**ComputeSDK**), `version`, `description`, `keywords`, `author`,
+  `license`, and `"icon": "./.claude-plugin/icon.png"`.
+- `.claude-plugin/icon.png` (kept by hand): the listing icon, a 512×512 PNG
+  rendered from the official square ComputeSDK mark
+  (`benchmarks-platform/public/logos/computesdk-logo-light.svg`) and framed
+  like `assets/logo.png`. It is the only image allowed in the folder; the
+  directory wants a square PNG of 512 to 2048 px under 2 MB.
+- `skills/**`, `README.md` and `.mcp.json`, synced byte for byte from this
+  folder, and `LICENSE`, synced from the repo root.
+
+Nothing else: no `plugin.json`, `mcp.json`, `.app.json`, `assets/`,
+`.cursor-plugin/` or `.devin-plugin/`.
+
+Edit skills, the README and `.mcp.json` **here**, never in the copy, then sync:
 
 ```sh
-claude plugin validate ./plugins/computesdk-router
-claude --plugin-dir ./plugins/computesdk-router
+node scripts/sync-claude-plugin.mjs           # copy, remove stale files, then check
+node scripts/sync-claude-plugin.mjs --check   # change nothing; CI runs this on every PR
 ```
+
+`--check` fails when:
+
+- a synced file is missing, differs, or is stale;
+- `version` differs across `plugins/computesdk-router/plugin.json`,
+  `plugins/computesdk-claude/.claude-plugin/plugin.json` and the root
+  `.claude-plugin/marketplace.json`;
+- the Claude folder breaks the directory's image rule, with any image or font
+  other than a square 512 to 2048 px `icon.png`, or any text naming one
+  outside the manifest's `icon`;
+- it breaks a hygiene rule: system files, symlinks, non-UTF-8 text, files of
+  256 KiB or more, invalid file names, a README under 40 words outside code
+  blocks, or skill front matter without a name and a single-line description.
+
+The README is synced, so never name an image or font file in this folder's
+`README.md`: the check fails on it.
+
+Validate and run it locally:
+
+```sh
+node scripts/sync-claude-plugin.mjs --check
+claude plugin validate --profile directory --strict ./plugins/computesdk-claude
+claude plugin validate --strict .   # the repo's .claude-plugin/marketplace.json
+claude --plugin-dir ./plugins/computesdk-claude
+```
+
+Install it from this repo's marketplace. The `computesdk-router` entry in
+`.claude-plugin/marketplace.json` has `source: "./plugins/computesdk-claude"`.
+On Claude Code 2.1.275 or later, use
+`/plugin install computesdk-router --marketplace computesdk/computesdk`.
+On any version, run `/plugin marketplace add computesdk/computesdk`, then
+`/plugin install computesdk-router@computesdk`.
+
+**Claude directory submission.** In `claude.ai/directory/manage`, point the
+plugin at repository `computesdk/computesdk`, branch `main`, folder
+**`plugins/computesdk-claude`**, not `plugins/computesdk-router`. The listing
+name is `displayName` and the listing description is the synced `README.md`.
+The portal may take the icon only the first time the plugin is saved or
+submitted, so a later change to `icon.png` may not change the listing. See
+the pre-submission checklist at
+https://claude.com/docs/plugins/pre-submission-checklist.
 
 Claude reads `.claude-plugin/plugin.json` for the manifest and `.mcp.json`
 for the server (`type: "http"`, Claude's name for streamable HTTP). The
@@ -222,8 +289,9 @@ directory. Never commit the ZIP. The script:
   builds of the same tree are byte-identical.
 
 For each release: bump `version` in every manifest (`plugin.json`,
-`.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`, the root
-`.claude-plugin/marketplace.json`), update `publication.release_notes`,
+`.cursor-plugin/plugin.json`, `plugins/computesdk-claude/.claude-plugin/plugin.json`,
+the root `.claude-plugin/marketplace.json`), run
+`node scripts/sync-claude-plugin.mjs`, update `publication.release_notes`,
 refresh `review.demo_recording_url` when the flows it shows change, then
 build, check the printed file list, and upload.
 
