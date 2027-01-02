@@ -8,7 +8,7 @@
 
 import beamClient, { Sandbox, SandboxInstance, beamOpts, Image, Volume as BeamVolume } from '@beamcloud/beam-js';
 import { defineProvider, lifetimeSeconds, escapeShellArg, createConfigGate, createConfigStamp, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from '@computesdk/provider';
-import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_MEMORY_MIB, DEFAULT_REQUEST_TIMEOUT_MS, beamSnapshotCapabilities, beamDocker } from './metadata';
+import { beamLifetime, beamCommandLimit, beamRegions, beamSizes, beamGpus, DEFAULT_KEEP_WARM_SECONDS, DEFAULT_MEMORY_MIB, DEFAULT_REQUEST_TIMEOUT_MS, beamSnapshotCapabilities, beamDocker } from './metadata';
 import type { BeamConfig } from './metadata';
 
 export { beamMetadata } from './metadata';
@@ -265,6 +265,7 @@ export const beam = defineProvider<SandboxInstance, BeamConfig>({
   name: 'beam',
   regions: beamRegions,
   sizes: beamSizes,
+  gpus: beamGpus,
   methods: {
     instances: {
       create: async (config: BeamConfig, options?: CreateInstanceOptions) =>
