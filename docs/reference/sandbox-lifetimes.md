@@ -22,7 +22,7 @@ The SDK has 93 direct sandbox adapter declarations and 1 hosted router declarati
 | [beam](../../packages/beam/src/metadata.ts#L143) | No cap | 5 min | — | — | Eligible | Unknown (untimed 30 s) |
 | [blaxel](../../packages/blaxel/src/metadata.ts#L85) | 7 d | — | Yes | Yes | Eligible | Unknown (untimed 5 min) |
 | [boat](../../packages/boat/src/metadata.ts#L80) | 2 h | 1 h | Yes | Yes | Excluded | Unknown |
-| [boxlite](../../packages/boxlite/src/metadata.ts#L51) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
+| [boxlite](../../packages/boxlite/src/metadata.ts#L53) | No cap | — | — | Yes | Eligible | 5 min (untimed 30 s) |
 | [brezel](../../packages/brezel/src/index.ts#L179) | 30 d | 5 min | — | — | Eligible | 1 h (untimed 5 min) |
 | [briq](../../packages/briq/src/metadata.ts#L55) | No cap | — | — | Yes | Eligible | 1 h (untimed 30 s) |
 | [buddy](../../packages/buddy/src/metadata.ts#L141) | No cap | — | — | Yes | Eligible | 90 min (untimed 1 min) |
