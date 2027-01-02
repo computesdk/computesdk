@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "computesdk-router",
-  "version": "0.2.3",
-  "description": "Run code in cloud sandboxes, manage CI workflows, check provider key status, and read benchmark results.",
+  "version": "0.3.0",
+  "description": "Cloud sandboxes for AI agents: Linux, macOS, Windows and GPU machines with preview URLs, pause and resume, sandbox groups, coding agents, templates and Actions CI.",
   "author": {
     "name": "ComputeSDK",
     "url": "https://www.computesdk.com"
@@ -11,26 +11,51 @@
   "repository": "https://github.com/computesdk/computesdk",
   "license": "MIT",
   "keywords": [
+    "sandboxes",
     "sandbox",
-    "code-execution",
+    "sandbox router",
+    "code execution",
     "compute",
+    "linux",
+    "macos",
+    "windows",
+    "gpu",
+    "web server",
+    "preview url",
+    "dev server",
+    "terminal",
+    "python",
+    "tests",
+    "long-running jobs",
+    "agents",
+    "coding agents",
+    "templates",
     "ci",
-    "benchmarks"
+    "actions",
+    "github actions",
+    "benchmarks",
+    "mcp"
   ],
   "extensions": {
     "com.openai": {
       "apps": "./.app.json",
+      "onboardingSkill": "./skills/get-started/SKILL.md",
       "interface": {
-        "displayName": "ComputeSDK Router",
-        "shortDescription": "Run code in cloud sandboxes",
-        "longDescription": "ComputeSDK Router gives your assistant a real execution environment: create sandboxes, run commands, manage files, run long-lived processes, and preview exposed ports. Sandboxes are placed across providers through the ComputeSDK gateway, on your own provider keys or ComputeSDK's managed accounts. Ask which providers and sizes are available before you create anything. It also drives the org's Actions CI (list repos and workflows, dispatch runs, watch progress, read job logs), shows provider key status, and reads benchmark results. Dispatching CI requires an org admin to connect repos via the ComputeSDK GitHub App first.",
+        "displayName": "ComputeSDK",
+        "shortDescription": "Cloud sandboxes for AI agents",
+        "longDescription": "ComputeSDK gives your assistant real cloud computers to work in. Create Linux sandboxes in seconds, or macOS, Windows and GPU machines when a task needs them, then run commands and long-running processes, read and write files, and open a live preview URL for any web server or dev server you start. Pause a sandbox to stop compute and resume it later with its files intact, extend its lifetime, or start a group of sandboxes that are ready at the same moment. Run AI coding agents (Claude Code, Codex, OpenCode, Pi and more) on their own persistent sandboxes, hand them work and check back on their replies, or start sandboxes from built-in and organization templates. Every sandbox is placed across providers by the ComputeSDK router, on ComputeSDK's managed accounts (billed from your organization's prepaid credit) or on your organization's own provider keys; ask for the available sizes or a quote before creating anything. ComputeSDK also drives your organization's Actions CI: list connected repos and workflows, dispatch runs, watch progress and read job logs. It shows provider key status and reads benchmark results. Limitations: provider keys are added in the ComputeSDK dashboard, never in chat; dispatching CI needs an org admin to connect repos through the ComputeSDK GitHub App first; GPUs are pre-GA and need GPU access enabled for the organization; macOS and Windows run only on the providers that offer them; and the assistant sees only the sandboxes created through your own connection.",
         "developerName": "ComputeSDK",
         "category": "Developer Tools",
         "capabilities": [
-          "Run code",
+          "Create Linux, macOS, Windows and GPU sandboxes",
+          "Run commands and long-running processes",
+          "Share live preview URLs",
+          "Pause, resume and extend sandboxes",
+          "Start sandbox groups",
+          "Run AI coding agents on sandboxes",
+          "Start sandboxes from templates",
           "Manage files",
-          "Manage processes",
-          "Dispatch and inspect CI runs",
+          "Dispatch and inspect Actions CI runs",
           "Check provider key status",
           "Read benchmark results"
         ],
@@ -39,9 +64,9 @@
         "termsOfServiceURL": "https://www.computesdk.com/terms",
         "supportURL": "https://www.computesdk.com/support",
         "defaultPrompt": [
-          "Which providers and sizes can I run sandboxes on?",
-          "Spin up a sandbox, write a small web server, and give me its preview URL.",
-          "Show me the latest failing CI run and pull the failing step's logs."
+          "Build a small web app in a sandbox, start it, and give me a live preview URL.",
+          "Clone a public GitHub repo into a clean sandbox and run its tests.",
+          "Start a coding agent in a cloud sandbox on a long-running task, then check back on its results."
         ],
         "brandColor": "#19874d",
         "composerIcon": "./assets/icon.png",
