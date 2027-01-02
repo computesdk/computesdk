@@ -53,6 +53,25 @@ Create an API key in the browserWasp dashboard under API keys.
 returns it again, so a worker that only has the session ID can connect. Every browser starts with
 a default context and an open page.
 
+## Session downloads
+
+A file a page downloads is saved in the remote browser, so Playwright's `download.path()` has no
+file on your machine. browserWasp keeps every download (whatever folder a CDP client asked Chrome
+to use) and serves it back while the session runs and for an hour after it ends:
+
+```ts
+import { fetchSessionDownloads } from '@computesdk/browserwasp';
+
+const download = page.waitForEvent('download');
+await page.click('a[href$="some-file.txt"]');
+await download;
+const files = await fetchSessionDownloads({ apiKey }, session.sessionId);
+// [{ name: 'some-file.txt', bytes: <Buffer ...> }]
+```
+
+`listSessionDownloads` lists names, sizes and times; `readSessionDownload` reads one file. A file
+still downloading isn't listed yet, so poll until it appears.
+
 ## Performance
 
 - **Ready browsers.** Each node keeps browsers started at the default 1920×1080 window, so a
