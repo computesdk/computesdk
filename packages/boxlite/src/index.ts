@@ -12,7 +12,7 @@
 
 import { defineProvider, escapeShellArg, isUnifiedVolumeMounts, resolveVolumeRef, withVolumeSettle } from '@computesdk/provider';
 
-import { requestHttp2 } from './http2';
+import { preconnect, requestHttp2 } from './http2';
 
 import type {
   CommandResult,
@@ -98,6 +98,10 @@ const ERROR_STATUSES = new Set(['failed', 'unknown']);
 // suites with NODE_ENV=test against the real API and must keep the HTTP/2 path.
 const IN_TEST = typeof process === 'undefined' || process.env?.VITEST != null;
 
+/** Global preconnect opt-out: BOXLITE_PRECONNECT=0 disables import-time and
+ * per-instance pool warming regardless of config. */
+const PRECONNECT_DISABLED = process.env?.BOXLITE_PRECONNECT === '0';
+
 
 // Transport: shared HTTP/2 session pool over node:http2 (same pattern as the
 // kedge provider's transport). Sessions carry concurrent streams, so a small
@@ -120,6 +124,22 @@ function shouldUseHttp2(url: string): boolean {
   return env?.BOXLITE_H2 !== '0' &&
     !(env?.https_proxy || env?.HTTPS_PROXY || env?.http_proxy || env?.HTTP_PROXY || env?.all_proxy || env?.ALL_PROXY);
 }
+
+const preconnected = new Set<string>();
+function preconnectOrigin(url: string): void {
+  if (!h2 || !shouldUseHttp2(url)) return;
+  try {
+    const u = new URL(url);
+    if (u.username || u.password || u.search || u.hash) return;
+    if (!preconnected.has(u.origin)) {
+      preconnected.add(u.origin);
+      preconnect(h2, u.origin);
+    }
+  } catch {
+    // Configuration and connection errors belong to the first real request.
+  }
+}
+if (!IN_TEST && !PRECONNECT_DISABLED && typeof NATIVE_FETCH === 'function') preconnectOrigin(DEFAULT_BASE_URL);
 
 interface HttpResponse {
   status: number;
@@ -180,6 +200,10 @@ export function resolveConfig(config: BoxLiteConfig): ResolvedConfig {
     );
   }
   const baseUrl = (config.baseUrl || env?.BOXLITE_API_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  // Warms the shared h2 session pool for a (possibly custom) base URL; the
+  // import-time preconnect already covered the default deployment. Config
+  // preconnect:false (or BOXLITE_PRECONNECT=0) skips the warmup.
+  if (!IN_TEST && !PRECONNECT_DISABLED && (config.preconnect ?? true)) preconnectOrigin(baseUrl);
   return {
     apiKey,
     baseUrl,

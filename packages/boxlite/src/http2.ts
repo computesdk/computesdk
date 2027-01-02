@@ -4,6 +4,7 @@ import type { SecureContext } from 'node:tls';
 
 type Http2 = typeof import('node:http2');
 const H2_IDLE_MS = 120_000;
+const PRECONNECT_SESSIONS = 4; // Four multiplexed sessions absorb a 100-create burst.
 const FAMILY_TIMEOUT_MS = 25;
 /**
  * Stream inactivity bound: `setTimeout` resets on every frame, so a healthy
@@ -55,6 +56,11 @@ function removeEntry(origin: string, entry: H2Entry) {
   const idx = list.indexOf(entry);
   if (idx !== -1) list.splice(entry === list[idx] ? idx : -1, 1);
   if (!list.length) pools.delete(origin);
+}
+
+export function preconnect(h2: Http2, origin: string) {
+  if (pools.has(origin) || h2Unsupported.has(origin)) return;
+  for (let i = 0; i < PRECONNECT_SESSIONS; i++) openH2Session(h2, origin);
 }
 
 export function openH2Session(

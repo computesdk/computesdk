@@ -29,6 +29,8 @@ export interface BoxLiteConfig {
   image?: string;
   /** Default command timeout in milliseconds (default 30000; sync exec accepts 0.1-300 s) */
   timeout?: number;
+  /** Warm the HTTP/2 session pool at import and per instance (default true; set false, or BOXLITE_PRECONNECT=0, to skip) */
+  preconnect?: boolean;
 }
 
 export const boxliteSizes: InstanceSizeResolver<BoxLiteConfig> = (_config, profile) => {
