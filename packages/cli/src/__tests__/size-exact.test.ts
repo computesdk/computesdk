@@ -112,6 +112,9 @@ describe('--size-exact', () => {
       '1 vCPU · 1 GB', '1 vCPU · 2 GB', '2 vCPU · 4 GB', '4 vCPU · 8 GB', '8 vCPU · 16 GB', '16 vCPU · 32 GB', '32 vCPU · 64 GB',
     ]);
     expect(SIZE_EXACT_HELP).toContain('medium = 2 vCPU · 4 GB, large = 4 vCPU · 8 GB');
+    // Names no flag the CLI doesn't have.
+    expect(SIZE_EXACT_HELP.endsWith('Linux CPU only')).toBe(true);
+    expect(SIZE_EXACT_HELP).not.toContain('--gpu');
     expect(Object.keys(PLATFORM_SIZE_SHAPES)).toEqual(PLATFORM_SIZES);
   });
 });
