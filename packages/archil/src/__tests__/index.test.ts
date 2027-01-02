@@ -966,6 +966,49 @@ describe('archil snapshots and forks', () => {
     ).toMatchObject({ name: 'ci-fork' });
   });
 
+  it.each([
+    [900_000, 900],
+    [60_001, 61],
+    [1_000, 60],
+  ])('sets a %i ms timeout on the restored VM only', async (timeout, seconds) => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/fork')) return json(sandboxWire('running', 'sbx_fork'));
+      if (path.endsWith('/timeout')) {
+        return json({ ...sandboxWire('running', 'sbx_fork'), max_ttl_seconds: seconds });
+      }
+      return json(sandboxWire('paused'));
+    });
+    global.fetch = adaptFetchMock(fetchMock as typeof fetch);
+    const provider = archil({ apiKey: 'key_test', region: 'aws-us-east-1' });
+    const sandbox = await provider.sandbox.create({ snapshotId: 'sbx_123', timeout });
+    expect(await sandbox.getInfo()).toMatchObject({ id: 'sbx_fork', timeout: seconds * 1000 });
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/sandboxes/sbx_fork/timeout'),
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ timeout: seconds }) }),
+    );
+  });
+
+  it('deletes only the new fork if its timeout update fails', async () => {
+    const requests: string[] = [];
+    global.fetch = adaptFetchMock(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      requests.push(`${init?.method} ${path}`);
+      if (path.endsWith('/fork')) return json(sandboxWire('running', 'sbx_fork'));
+      if (path.endsWith('/timeout')) return Response.json({ success: false, error: 'timeout refused' }, { status: 403 });
+      if (path.endsWith('/stop')) return json(sandboxWire('stopped', 'sbx_fork'));
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      return json(sandboxWire('paused'));
+    });
+    const provider = archil({ apiKey: 'key_test', region: 'aws-us-east-1' });
+    await expect(provider.sandbox.create({ snapshotId: 'sbx_123', timeout: 900_000 })).rejects.toThrow(/timeout refused/);
+    expect(requests.slice(-3)).toEqual([
+      'POST /api/sandboxes/sbx_fork/timeout',
+      'POST /api/sandboxes/sbx_fork/stop',
+      'DELETE /api/sandboxes/sbx_fork',
+    ]);
+  });
+
   it('attaches to a live sandbox when sandboxId is passed', async () => {
     const fetchMock = vi.fn(async () => json(sandboxWire()));
     global.fetch = adaptFetchMock(fetchMock as typeof fetch);
@@ -987,22 +1030,23 @@ describe('archil snapshots and forks', () => {
     ).toBe(true);
   });
 
-  it('forks a VM when snapshotId is passed under the default config', async () => {
+  it.each([undefined, 900_000])('keeps the inherited lifetime without an update for timeout %s', async (timeout) => {
     const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? 'GET';
       if (method === 'POST' && url.includes('/fork')) {
-        return json(sandboxWire('running', 'sbx_fork'));
+        return json({ ...sandboxWire('running', 'sbx_fork'), max_ttl_seconds: 900 });
       }
       return json(sandboxWire());
     });
     global.fetch = adaptFetchMock(fetchMock as typeof fetch);
 
     const provider = archil({ apiKey: 'key_test', region: 'aws-us-east-1' });
-    const sandbox = await provider.sandbox.create({ snapshotId: 'sbx_123' });
+    const sandbox = await provider.sandbox.create({ snapshotId: 'sbx_123', timeout });
 
     expect(sandbox.sandboxId).toBe('sbx_fork');
     const calls = fetchMock.mock.calls as any[][];
+    expect(calls.some(([url]) => String(url).includes('/timeout'))).toBe(false);
     expect(
       calls.some(
         ([url, init]) =>

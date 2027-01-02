@@ -467,8 +467,8 @@ importers:
         specifier: workspace:*
         version: link:../computesdk
       disk:
-        specifier: ^1.1.2
-        version: 1.1.2
+        specifier: ^1.2.0
+        version: 1.2.0
     devDependencies:
       '@computesdk/test-utils':
         specifier: workspace:*
@@ -8926,8 +8926,8 @@ packages:
     resolution: {integrity: sha512-WkrWp9GR4KXfKGYzOLmTuGVi1UWFfws377n9cc55/tb6DuqyF6pcQ5AbiHEshaDpY9v6oaSr2XCDidGmMwdzIA==}
     engines: {node: '>=8'}
 
-  disk@1.1.2:
-    resolution: {integrity: sha512-913azkqQbNl9PpB7tTqO5pF6OAkvYSG5feQibc0aa6AbknX9flC4IBSh5sTtTOzPE5becLxzHhJX+I2Rf0xaeg==}
+  disk@1.2.0:
+    resolution: {integrity: sha512-LSThhQPwQ7vxuXsgCbkMsqMAOH6S8+tXgzGKr+Qh6fCjlPhywIdEjVzeSHtZb3N/EkP3g67fz9k8vyZSzMT3VQ==}
     engines: {node: '>= 22'}
     hasBin: true
 
@@ -17184,7 +17184,7 @@ snapshots:
     dependencies:
       path-type: 4.0.0
 
-  disk@1.1.2:
+  disk@1.2.0:
     dependencies:
       '@archildata/api-types': 0.0.24
       '@clack/prompts': 1.7.0

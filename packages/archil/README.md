@@ -93,6 +93,9 @@ returns VMs with that prefix and `sandbox.list()` leaves them out. Restoring
 forks the snapshot again into an independent VM. Snapshot ids are ordinary
 Archil sandbox ids, so any VM id can be passed as `snapshotId`.
 
+The restored VM inherits the snapshot's session lifetime. Pass `timeout` in
+milliseconds to override it on the new VM. The snapshot keeps its original lifetime.
+
 Declared capabilities, observed live: `provider.sandbox.pause` is
 `{ memory: true, createOptions: { ephemeral: false } }` and
 `provider.snapshot.capabilities` is `{ scope: 'rootfs', memory: true,
