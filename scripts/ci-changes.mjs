@@ -12,8 +12,10 @@ const PROVIDER_TESTS = ['e2b', 'vercel', 'daytona', 'modal', 'archil', 'blaxel']
 const COMPUTESDK_TESTS = [...PROVIDER_TESTS, 'platform'];
 // Packages every live test builds on.
 const SHARED_PACKAGES = new Set(['computesdk', 'provider', 'test-utils', 'cmd', 'daemond', 'docker']);
-// Files the generated-skills check reads, so they are not plain docs.
-const CHECKED_DOCS = new Set(['docs/providers/README.md']);
+// Files a CI check reads, so they are not plain docs: the generated-skills
+// check reads docs/providers/README.md, and the Claude plugin sync check
+// (scripts/sync-claude-plugin.mjs) copies the root LICENSE.
+const CHECKED_DOCS = new Set(['docs/providers/README.md', 'LICENSE']);
 
 const isMarkdown = (path) => path.endsWith('.md');
 
