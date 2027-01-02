@@ -52,7 +52,7 @@ import { PAUSE_HELP, parsePauseMode, pauseLines, printPause, printResume, runsUn
 import { parseConnectionFlag, registerConnectionsCommand, registerTemplatesCommand, resolveScriptInput } from './templates-connections.js';
 import { registerBackupsCommand, registerSandboxDirectOpsCommands } from './sandbox-ops.js';
 import { OS_HELP, parseOs } from './os.js';
-import { canonicalPlatformSize, parsePlatformSize, PLATFORM_SIZE_SPELLINGS, PLATFORM_SIZES } from './sizes.js';
+import { canonicalPlatformSize, parsePlatformSize, PLATFORM_SIZE_SPELLINGS, PLATFORM_SIZES, SIZE_EXACT_HELP } from './sizes.js';
 
 // ─── Wire types (mirror benchmarks-platform lib/sandboxes) ──────────────────
 // The definitions moved to @computesdk/platform in cli 2.x — re-exported here
@@ -186,6 +186,10 @@ interface SandboxQuoteWire {
   requiredHoldUsd?: number;
   topUpPath?: string;
   houseSpread?: SandboxPlan['houseSpread'];
+  /** `exact` when the quote held the size to its exact shape. */
+  sizeMatch?: 'minimum' | 'exact';
+  /** Set when the pick boots a bigger shape than the size (a size is a minimum without --size-exact). */
+  sizeNote?: string;
 }
 
 
@@ -241,6 +245,8 @@ function printQuote(q: SandboxQuoteWire, timeoutMs?: string): void {
     const provider = safeTerm(p.box?.provider ?? p.provider);
     row('Lands on', `${provider} · ${placementLane(p.source)} · ${safeTerm(p.size ?? p.box?.sizeName ?? 'custom size')}`);
     row('Rate', q.rateUsd ? formatRateAllUnits(q.rateUsd) : q.rate ? formatUsdPer(q.rate) : '—');
+    if (q.sizeNote) row('Size', pc.yellow(safeTerm(q.sizeNote)));
+    else if (q.sizeMatch === 'exact') row('Size', 'exact shape');
     if (p.source === 'own-key') {
       row('Billing', `billed by ${provider} to your account`);
     } else if (q.requiredHoldUsd !== undefined) {
@@ -579,6 +585,7 @@ function addCreateFlags(c: Command): Command {
     // Pre-router: walk exactly these BYOK providers. --provider + --byok covers it.
     .addOption(new Option('--order <providers>').hideHelp())
     .option('--size <size>', `platform size, either spelling: ${PLATFORM_SIZE_SPELLINGS}. ${'Linux defaults to medium; a Mac (--os macos) comes in large and up, and no --size gets each provider\'s smallest Mac'}`)
+    .option('--size-exact', SIZE_EXACT_HELP)
     .option('--os <os>', OS_HELP)
     .option('--region <regions>', REGION_HELP)
     .addOption(new Option('--region-class <areas>').hideHelp())
@@ -608,7 +615,7 @@ function addCreateFlags(c: Command): Command {
 
 interface CreateFlagOpts {
   order?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; label?: string; image?: string; snapshotId?: string;
-  size?: string; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string; minLifetime?: string; pause?: string;
+  size?: string; sizeExact?: boolean; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string; minLifetime?: string; pause?: string;
   os?: string; region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean;
   maxPrice?: string; maxPricePer?: string; market?: boolean; orderType?: string;
   template?: string; module?: string[]; connection?: string[]; repo?: string[]; prompt?: string; setupScript?: string;
@@ -766,6 +773,7 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   Object.assign(body, routerOverrides(opts));
   if (opts.order) body.providerOrder = opts.order.split(',').map((s) => s.trim());
   if (opts.size) body.size = parsePlatformSize(opts.size);
+  if (opts.sizeExact) body.sizeMatch = 'exact';
   const os = parseOs(opts.os);
   if (os !== undefined) body.os = os;
   Object.assign(body, region);
@@ -1039,6 +1047,7 @@ async function previewPlacement(c: Awaited<ReturnType<typeof client>>, opts: Cre
   if (opts.order || opts.market || opts.orderType || opts.maxPrice) return;
   const params: Record<string, string | undefined> = {
     size: opts.size === undefined ? undefined : canonicalPlatformSize(opts.size) ?? opts.size,
+    sizeMatch: opts.sizeExact ? 'exact' : undefined,
     os: parseOs(opts.os),
     cpus: opts.cpus,
     memoryMb: opts.memoryMb,
@@ -1189,6 +1198,7 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--cpus <n>', 'CPU cores (raw resources instead of --size)')
       .option('--memory-mb <n>', 'memory in MB')
       .option('--disk-mb <n>', 'ephemeral disk in MB')
+      .option('--size-exact', SIZE_EXACT_HELP)
       .option('--os <os>', OS_HELP)
       .option('--region <regions>', REGION_HELP)
       .addOption(new Option('--region-class <areas>').hideHelp())
@@ -1204,7 +1214,7 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--api-key <key>').option('--base-url <url>').option('--allow-untrusted-host')
       .option('--json', 'print the raw response');
     command.action(async (opts: CommonOpts & {
-      size?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; cpus?: string; memoryMb?: string; diskMb?: string;
+      size?: string; sizeExact?: boolean; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; cpus?: string; memoryMb?: string; diskMb?: string;
       region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean; timeoutMs?: string; orderType?: string; market?: boolean;
       maxPrice?: string; maxPricePer?: string; minLifetime?: string; pause?: string; os?: string;
     }) => {
@@ -1212,6 +1222,7 @@ function registerSandboxOperations(cmd: Command): void {
         const c = await client(opts);
         const params: Record<string, string | undefined> = {
           size: opts.size === undefined ? undefined : parsePlatformSize(opts.size),
+          sizeMatch: opts.sizeExact ? 'exact' : undefined,
           os: parseOs(opts.os),
           ...overrideParams(opts),
           cpus: opts.cpus,

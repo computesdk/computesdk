@@ -47,6 +47,17 @@ import type {
 export type PlatformSize = InstanceSizeInput;
 
 /**
+ * How strictly the platform matches a size. `minimum` (the platform default):
+ * a size is a floor, so a provider may boot a bigger shape for it (4 vCPU /
+ * 16 GB for `large`). `exact`: only providers whose box is exactly the size's
+ * vCPU and memory (`large` = 4 vCPU / 8 GB); none fits is a `no_provider_fits`
+ * error listing the nearest larger shapes. Linux only: the platform refuses
+ * `exact` with `os: 'macos' | 'windows'` or a `gpuClass`.
+ */
+export type PlatformSizeMatch = 'minimum' | 'exact';
+const SIZE_MATCHES: ReadonlySet<string> = new Set(['minimum', 'exact']);
+
+/**
  * How the router orders managed accounts: `auto` (ComputeSDK's order, by
  * weekly composite score), `cheapest` (by price at the requested size), or
  * `custom` (the org's saved order).
@@ -93,6 +104,8 @@ export interface PlatformConfig {
      * sized like Linux, so the default applies to it.
      */
     size?: PlatformSize;
+    /** Sent on every create that doesn't set its own `sizeMatch`. */
+    sizeMatch?: PlatformSizeMatch;
     maxPrice?: { usd: number; per: 'second' | 'minute' | 'hour' };
     orderType?: 'market' | 'limit';
     /** Walk exactly these entries, skipping the router. A call's router options replace it. */
@@ -113,6 +126,8 @@ export interface PlatformConfig {
 /** Platform-specific create options, alongside the universal ones. */
 export interface PlatformCreateOptions extends CreateInstanceOptions, PlatformRouterOptions {
   size?: PlatformSize;
+  /** `exact`: only a box of exactly the size's vCPU and memory; `minimum` (default) lets a provider boot more. */
+  sizeMatch?: PlatformSizeMatch;
   maxPrice?: { usd: number; per: 'second' | 'minute' | 'hour' };
   orderType?: 'market' | 'limit';
   /** Walk exactly these entries, skipping the router; not with strategy/byok/only/ignore. */
@@ -297,7 +312,7 @@ const RESOURCE_ALIASES: Record<string, 'cpus' | 'memoryMb' | 'ephemeralDiskMb'> 
 
 /** Keys consumed by this mapping or handled elsewhere — never resource keys. */
 const KNOWN_CREATE_KEYS = new Set([
-  'size', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
+  'size', 'sizeMatch', 'maxPrice', 'orderType', 'providerOrder', 'secrets', 'disk', 'label',
   'idempotencyKey', 'timeout', 'image', 'templateId', 'snapshotId', 'name',
   'envs', 'signal', 'provider', 'kind', 'type', 'regionClass', 'regionMode',
   'strategy', 'byok', 'only', 'ignore', 'ports', 'egress', 'minLifetimeMs', 'requirePause', 'os',
@@ -401,6 +416,11 @@ function buildCreateBody(config: PlatformConfig, options?: CreateInstanceOptions
 
   if (size) body.size = size;
   if (hasResources) body.resources = resources;
+  const sizeMatch = opts.sizeMatch ?? config.defaults?.sizeMatch;
+  if (sizeMatch !== undefined) {
+    if (!SIZE_MATCHES.has(sizeMatch)) throw invalidArgument('sizeMatch must be "minimum" or "exact"');
+    body.sizeMatch = sizeMatch;
+  }
 
   const maxPrice = opts.maxPrice ?? config.defaults?.maxPrice;
   if (maxPrice) body.maxPrice = maxPrice;

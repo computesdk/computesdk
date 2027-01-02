@@ -38,6 +38,17 @@ vCPU picks the size; memory is a floor.
 
 To use a shape that is not a standard size, pin the provider and pass its native options. The instance's immutable `sizing` contains the same request/resource metadata, without `nativeOptions`. These are adapter declarations, not measurements or account/region availability guarantees.
 
+### Exact sizes on the hosted platform
+
+On `platform()` a size is a minimum by default: a provider may boot a bigger shape for it (Lightning's `large` is 4 vCPU / 16 GiB). `sizeMatch: 'exact'` places only on providers whose box is exactly the size's vCPU and memory (`large` = 4 vCPU / 8 GiB), on create, plan and groups; `defaults.sizeMatch` applies it to every create. When none fits, the create rejects with the platform's `no_provider_fits`, whose details name the nearest larger shapes in the walk (`nearest`) and the providers that sell the exact shape (`exactElsewhere`). It is Linux CPU only: the platform refuses it with `os: 'macos' | 'windows'` or a `gpuClass`. The CLI spells it `--size-exact`.
+
+```typescript
+import { platform } from '@computesdk/platform';
+
+const router = platform({ apiKey: process.env.COMPUTESDK_API_KEY });
+const sandbox = await router.instances.create({ size: 'large', sizeMatch: 'exact' });
+```
+
 ## Errors and conflicts
 
 Creation rejects with `InstanceSizeError` (`code`, `fallback: false`, and, when available, `resolution`) instead of silently using another size:

@@ -18,6 +18,26 @@ export type PlatformSizeName = keyof typeof PLATFORM_SIZE_CLASSES;
 
 export const PLATFORM_SIZES = Object.keys(PLATFORM_SIZE_CLASSES) as PlatformSizeName[];
 
+/** Each platform size's exact shape: what `--size-exact` holds a create to (and the floor without it). */
+export const PLATFORM_SIZE_SHAPES: Readonly<Record<PlatformSizeName, { cpus: number; memoryGb: number }>> = {
+  xsmall: { cpus: 1, memoryGb: 1 },
+  small: { cpus: 1, memoryGb: 2 },
+  medium: { cpus: 2, memoryGb: 4 },
+  large: { cpus: 4, memoryGb: 8 },
+  xlarge: { cpus: 8, memoryGb: 16 },
+  '2xlarge': { cpus: 16, memoryGb: 32 },
+  '3xlarge': { cpus: 32, memoryGb: 64 },
+};
+
+/** "2 vCPU · 4 GB" for a platform size. */
+export function platformSizeShape(size: PlatformSizeName): string {
+  const { cpus, memoryGb } = PLATFORM_SIZE_SHAPES[size];
+  return `${cpus} vCPU · ${memoryGb} GB`;
+}
+
+/** `--size-exact` help, with every size's shape. */
+export const SIZE_EXACT_HELP = `place only on providers whose box is exactly the size's vCPU and memory (${PLATFORM_SIZES.map((size) => `${size} = ${platformSizeShape(size)}`).join(', ')}); without it a size is a minimum and a provider may boot more (e.g. 4 vCPU · 16 GB for large). Linux only, not with --gpu-*`;
+
 /** "xsmall (xs), small (sm), …": every size with both spellings, for help and errors. */
 export const PLATFORM_SIZE_SPELLINGS = PLATFORM_SIZES.map((size) => `${size} (${PLATFORM_SIZE_CLASSES[size]})`).join(', ');
 

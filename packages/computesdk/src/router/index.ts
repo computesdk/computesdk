@@ -10,6 +10,7 @@ export type {
   PlatformCreateOptions,
   PlatformRouterOptions,
   PlatformSize,
+  PlatformSizeMatch,
   PlatformStrategy,
 } from './provider.js';
 
