@@ -1,5 +1,12 @@
 # @computesdk/example-app-builder-live-preview
 
+## 0.0.24
+
+### Patch Changes
+
+- Updated dependencies [d2562b8]
+  - computesdk@4.2.11
+
 ## 0.0.23
 
 ### Patch Changes
