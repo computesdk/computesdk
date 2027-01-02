@@ -19,6 +19,7 @@ import { authOpts, compact, formatLocalTime, readJsonObject } from './agents.js'
 import { confirmWrite } from './confirm.js';
 import { polling } from './conversation.js';
 import { parseDuration } from './lifetime.js';
+import { SIZE_EXACT_HELP } from './sizes.js';
 
 export const TASK_STATES = ['queued', 'starting', 'running', 'pr_open', 'needs_input', 'done', 'failed', 'canceled'] as const;
 export type TaskState = (typeof TASK_STATES)[number];
@@ -112,7 +113,7 @@ const failedTask = (t: CodingTask) => t.state === 'failed' || t.state === 'cance
 type StartOpts = CommonOpts & {
   repo?: string; brief?: string; briefFile?: string; agent?: string; model?: string; deliver?: string;
   baseBranch?: string; branch?: string; pr?: string; webSearch?: boolean; fleet?: string; gateway?: string;
-  size?: string; provider?: string; timeout?: string; tasksFile?: string; body?: string; wait?: boolean; waitTimeout?: string;
+  size?: string; sizeExact?: boolean; provider?: string; timeout?: string; tasksFile?: string; body?: string; wait?: boolean; waitTimeout?: string;
 };
 
 /** The POST /api/v1/tasks body from the start flags, over `--body`. */
@@ -135,6 +136,7 @@ export function buildTasksBody(opts: StartOpts): Record<string, unknown> {
   const sandbox = compact({
     ...(body.sandbox as Record<string, unknown> | undefined),
     size: opts.size,
+    sizeMatch: opts.sizeExact ? 'exact' : undefined,
     provider: opts.provider,
     timeoutMs: opts.timeout === undefined ? undefined : parseDuration(opts.timeout, '--timeout'),
   });
@@ -191,6 +193,7 @@ export function registerTasksCommands(program: Command): void {
       .option('--fleet <name>', 'group the tasks under this name (list them with --fleet)')
       .option('--gateway <id>', 'the model source: an org gateway (e.g. openrouter) or, signed in, claude-login or chatgpt')
       .option('--size <size>', 'the task sandbox\'s platform size')
+      .option('--size-exact', SIZE_EXACT_HELP)
       .option('--provider <provider>', 'place the task sandbox on this provider')
       .option('--timeout <duration>', 'each run\'s sandbox timeout, e.g. 2h (default 1h)')
       .option('--tasks-file <path>', 'a fleet: a JSON array of tasks, each over the flags (- for stdin)')

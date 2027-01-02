@@ -187,6 +187,14 @@ total running time; paused time never counts toward a timeout. `compute instance
 settings set --min-lifetime 24h|none` sets the org's routing rule, and `compute
 actions settings set` does the same for Actions. See the [CLI README](../../packages/cli/README.md#sandbox-lifetimes).
 
+### Exact sizes
+
+A size is a minimum: a provider may boot a bigger shape for it (4 vCPU / 16 GB
+for `large`). `--size-exact` on `new`, `create`, `run`, `route` and `tasks start` places
+only where the box is exactly the size's vCPU and memory (`medium` = 2 vCPU ·
+4 GB, `large` = 4 vCPU · 8 GB), and `route` says when a minimum pick boots
+more. Linux only: the platform refuses it with `--os macos|windows` or a GPU.
+
 ### Pause and resume
 
 `--pause files|memory` on `new`, `create`, `run` and `route` places a sandbox
