@@ -28,6 +28,11 @@ including in ChatGPT.
 
 ## Change (owners/admins only)
 
+In ChatGPT these write tools aren't available: don't try or promise to call
+them. Tell the user that provider keys, custom reporting rates and
+concurrency limits are managed in the ComputeSDK dashboard or with
+`compute byok`. Other clients (Claude, Cursor, Codex) have them:
+
 - `providers_verify_key` places a real sandbox with the stored key to test
   it. It uses real compute: confirm first.
 - `providers_remove_key` — new sandboxes and Actions jobs stop placing on

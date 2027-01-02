@@ -3,7 +3,8 @@
     "ChatGPT public-directory submission settings for plugins/computesdk-router, read by scripts/build-chatgpt-plugin-zip.mjs.",
     "Kept outside the plugin folder so Claude, Cursor and Devin never ship it. See plugins/computesdk-router.DEVELOPMENT.md.",
     "review.demo_recording_url is still the 0.2.0 walkthrough: record and paste a 0.3.0 one (preview URL, sandbox group, pause/resume) before submitting if reviewers should see the new flows.",
-    "mcpServerExtensions is merged into each named server entry of mcp.json in the ZIP only: OpenAI requires auth settings in every ZIP, while the Agent Plugins mcp.json schema allows no extra keys on a server."
+    "mcpServerExtensions is merged into each named server entry of mcp.json in the ZIP only: OpenAI requires auth settings in every ZIP, while the Agent Plugins mcp.json schema allows no extra keys on a server.",
+    "auth.client.mode is cimd because live ChatGPT connections sign in with a Client ID Metadata Document (https://chatgpt.com/oauth/client.json), not DCR: keep it cimd (mode only, no registrationUrl) so an upload never changes the saved MCP auth config or makes existing users re-authenticate."
   ],
   "plugin": "computesdk-router",
   "mcpServerExtensions": {
@@ -13,9 +14,8 @@
           "type": "oauth",
           "authorizationUrl": "https://platform.computesdk.com/api/auth/oauth2/authorize",
           "tokenUrl": "https://platform.computesdk.com/api/auth/oauth2/token",
-          "registrationUrl": "https://platform.computesdk.com/api/auth/oauth2/register",
           "client": {
-            "mode": "dcr"
+            "mode": "cimd"
           }
         }
       }

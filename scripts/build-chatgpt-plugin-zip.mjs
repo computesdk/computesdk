@@ -164,8 +164,13 @@ function validate(manifest, mcp, contents) {
     if (!auth?.type) problem(`mcp.json ${name}: extensions.com.openai.auth.type is required`);
     if (auth && auth.type !== 'none') {
       for (const field of ['authorizationUrl', 'tokenUrl']) if (!/^https:\/\//.test(auth[field] ?? '')) problem(`mcp.json ${name}: auth.${field} must be https`);
-      if (auth.client?.mode === 'dcr' && !/^https:\/\//.test(auth.registrationUrl ?? '')) problem(`mcp.json ${name}: dcr needs an https auth.registrationUrl`);
-      if (!['provided', 'dcr', 'cimd'].includes(auth.client?.mode)) problem(`mcp.json ${name}: auth.client.mode must be provided, dcr or cimd`);
+      const mode = auth.client?.mode;
+      if (!['provided', 'dcr', 'cimd'].includes(mode)) problem(`mcp.json ${name}: auth.client.mode must be provided, dcr or cimd`);
+      if (mode === 'dcr' && !/^https:\/\//.test(auth.registrationUrl ?? '')) problem(`mcp.json ${name}: dcr needs an https auth.registrationUrl`);
+      if (mode !== 'dcr' && 'registrationUrl' in auth) problem(`mcp.json ${name}: auth.registrationUrl is only for client.mode dcr`);
+      if (mode === 'provided' && !auth.client.clientId) problem(`mcp.json ${name}: client.mode provided needs client.clientId`);
+      // OpenAI: for cimd, include only mode in the client object.
+      if (mode === 'cimd' && Object.keys(auth.client).some((key) => key !== 'mode')) problem(`mcp.json ${name}: client.mode cimd takes only mode in auth.client`);
     }
   }
 

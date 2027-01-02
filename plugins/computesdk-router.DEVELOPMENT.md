@@ -200,9 +200,14 @@ directory. Never commit the ZIP. The script:
   the release file into `extensions.com.openai`;
 - merges the release file's `mcpServerExtensions` (the OAuth settings OpenAI
   requires on the server in every ZIP: `auth.type: "oauth"`, the platform's
-  authorize, token and DCR registration endpoints) into the ZIP's `mcp.json`.
-  The repo's `mcp.json` stays schema-valid because the Agent Plugins 1.0.0
-  MCP schema allows no extra keys on a server;
+  authorize and token endpoints, and `client.mode: "cimd"`) into the ZIP's
+  `mcp.json`. The mode is `cimd` because live ChatGPT connections sign in
+  with a Client ID Metadata Document (`https://chatgpt.com/oauth/client.json`),
+  not DCR. Keep it `cimd` with only `mode` in `client` and no
+  `registrationUrl`: a different mode would change the saved MCP auth
+  config and could make existing users re-authenticate. The repo's
+  `mcp.json` stays schema-valid because the Agent Plugins 1.0.0 MCP schema
+  allows no extra keys on a server;
 - fails on anything OpenAI's submission limits refuse: `displayName` or
   `shortDescription` over 30 characters, more than 3 or duplicate
   `defaultPrompt` entries, one over 128 characters or with an `@` mention,
