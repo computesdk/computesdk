@@ -12,6 +12,7 @@ import type {
   InstanceSizeResolver,
   LifetimeCapabilities,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider'
 
 export interface OffboxConfig {
@@ -92,6 +93,16 @@ export const offboxCommandLimit: DeclaredCommandLimit = { maxMs: EXEC_MAX_TIMEOU
 export const offboxPauseCapabilities: PauseCapabilities = { memory: true }
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A snapshot is the machine's disk at one instant, taken while it runs on. Memory is not saved: a
+ * sandbox made from it boots cold, with the files there and no programs running. One snapshot starts
+ * any number of sandboxes. A copy that takes over a minute is `pending` first: wait with waitUntilReady().
+ */
+export const offboxSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true, readiness: 'eventual' }
+
+/**
  * The provider's declarations for a config, matching `offbox(config)`, built
  * the same way `defineProvider` builds them.
  */
@@ -99,10 +110,12 @@ export function offboxMetadata(config: OffboxConfig = {}): {
   readonly name: string
   readonly sizes: InstanceSizeManager
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit }
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities }
 } {
   return {
     name: 'offbox',
     sizes: createInstanceSizeManager(config, offboxSizes),
     sandbox: { lifetime: { ...offboxLifetime, extendable: false }, pause: offboxPauseCapabilities, commandLimit: offboxCommandLimit },
+    snapshot: { capabilities: offboxSnapshotCapabilities },
   }
 }

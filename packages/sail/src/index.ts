@@ -6,7 +6,7 @@
  */
 
 import { defineProvider } from '@computesdk/provider';
-import { sailCommandLimit, PROVIDER, sailLifetime, sailRegions, sailSizes, sailPauseCapabilities } from './metadata';
+import { sailCommandLimit, PROVIDER, sailLifetime, sailRegions, sailSizes, sailPauseCapabilities, sailSnapshotCapabilities } from './metadata';
 
 export { SAIL_SIZE_SHAPES, sailMetadata } from './metadata';
 import type {
@@ -650,10 +650,7 @@ export const sail = defineProvider<Sailbox, SailConfig>({
     },
 
     snapshot: {
-      // A checkpoint saves the Sailbox's memory and disk and leaves it
-      // running; `create({ snapshotId })` starts a new Sailbox from it.
-      // `/tmp` lives on the root disk, so the whole filesystem is kept.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: sailSnapshotCapabilities,
 
       create: async (
         config,

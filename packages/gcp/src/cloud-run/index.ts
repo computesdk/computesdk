@@ -32,6 +32,7 @@ import {
   type CloudRunMount,
   type CloudRunSize,
   type CloudRunSizeGateway,
+  cloudRunSnapshotCapabilities,
 } from './metadata'
 
 export {
@@ -649,18 +650,7 @@ export const cloudRun = defineProvider<CloudRunSandbox, CloudRunConfig, any, Clo
     },
 
     snapshot: {
-      // Proven against a deployed v2 gateway: `sandbox tar`/`fork` export the
-      // writable rootfs overlay; /tmp and --mount paths are excluded, the source
-      // keeps running and fork restarts the startup command (no memory).
-      capabilities: {
-        scope: 'rootfs',
-        memory: false,
-        destroysSource: false,
-        source: 'kept',
-        excludes: ['/tmp'],
-        fork: true,
-        createOptions: { ephemeral: false },
-      },
+      capabilities: cloudRunSnapshotCapabilities,
       create: async (config: CloudRunConfig, sandboxId: string, options?: { name?: string }) => {
         const sandbox = activeSandboxes.get(sandboxId)
         const gatewayConfig = sandbox?.config ?? config

@@ -5,8 +5,48 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
+import { createInstanceSizeManager, createOsManager, createRegionManager } from '@computesdk/provider';
+import type { InstanceSizeManager, DeclaredCommandLimit, InstanceOsManager, InstanceOsResolver, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
+
+/**
+ * How a Windows sandbox launches (`os: 'windows'`). Windows images need a
+ * bigger root volume (30 GiB on AWS's own) than a Linux launch template
+ * usually gives, so a launch template made for Windows is the safe choice.
+ */
+export interface Ec2WindowsOptions {
+  /** Launch template for Windows creates. Default: the config's `launchTemplate`. */
+  launchTemplate?: string;
+  /** Its version (default "$Default"). */
+  launchTemplateVersion?: string;
+  /**
+   * AMI for Windows creates: an `ami-...` id or an SSM parameter
+   * (`resolve:ssm:...`). Default: {@link EC2_WINDOWS_DEFAULT_IMAGE} when the
+   * config names no Windows launch template, else the template's own AMI.
+   */
+  imageId?: string;
+  /** How long a Windows create waits for SSM to come Online (default 900000: Windows boots take minutes). */
+  readyTimeoutMs?: number;
+}
+
+/**
+ * AWS's public SSM parameter for the latest Windows Server 2022 Base AMI, with
+ * the SSM agent preinstalled, resolved by EC2 at launch.
+ * https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/finding-an-ami-parameter-store.html
+ */
+export const EC2_WINDOWS_DEFAULT_IMAGE = 'resolve:ssm:/aws/service/ami-windows-latest/Windows_Server-2022-English-Full-Base';
+
+/** EC2's own name for the platform a create boots (`Instance.Platform` is `windows` or blank). */
+export type Ec2Platform = 'linux' | 'windows';
+
+/**
+ * EC2 boots Linux (the launch template's AMI) and Windows (a Windows AMI over
+ * the same template, or `windows.launchTemplate`). `os` sets the native
+ * `platform` create option, which a caller may also pass directly.
+ */
+export const ec2Os: InstanceOsResolver<Ec2MetadataConfig> = {
+  supported: () => ['linux', 'windows'],
+  nativeOptions: (os) => ({ platform: os === 'windows' ? 'windows' : 'linux' }),
+};
 
 export interface Ec2SpotOptions {
   /** Max total Spot price per hour, e.g. "0.05". */
@@ -48,6 +88,8 @@ export interface Ec2MetadataConfig {
    * to) plugs in here.
    */
   getUrl?: unknown;
+  /** How a Windows sandbox (`os: 'windows'`) launches. */
+  windows?: Ec2WindowsOptions;
 }
 
 export const PROVIDER = 'aws-ec2';
@@ -62,26 +104,29 @@ export const ec2Lifetime = { unbounded: true } as const;
 // (Hibernation would keep memory but needs a hibernation-enabled launch template; not used.)
 export const ec2PauseCapabilities = { memory: false } as const;
 
-// Commands run through SSM AWS-RunShellScript: `executionTimeout` defaults to 3600 s and accepts
-// at most 172800 s (48 h) (AWS-RunShellScript document parameters; DEFAULT_EXECUTION_TIMEOUT_S in index.ts).
+// Commands run through SSM AWS-RunShellScript (Windows: AWS-RunPowerShellScript): `executionTimeout`
+// defaults to 3600 s and accepts at most 172800 s (48 h) in both documents (their document parameters;
+// DEFAULT_EXECUTION_TIMEOUT_S in index.ts).
 // Untimed commands send no executionTimeout, so SSM's 3600 s default applies.
 export const ec2CommandLimit: DeclaredCommandLimit = { maxMs: 172_800_000, defaultMs: 3_600_000 };
 
 /**
  * The provider's declarations for a config, matching `ec2(config)`: `sizes`,
- * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
+ * `regions`, `os` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without `@aws-sdk/*`.
  */
 export function ec2Metadata(config: Ec2MetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
+  readonly os: InstanceOsManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
+    os: createOsManager(config, ec2Os),
     sandbox: { lifetime: { ...ec2Lifetime, extendable: false }, commandLimit: ec2CommandLimit, pause: ec2PauseCapabilities },
   };
 }

@@ -5,9 +5,9 @@
 import { Daytona } from '@daytona/sdk';
 import type { DaytonaV2Client } from '@daytona/sdk';
 import {
-  AuthenticationError, ConflictError, ImageBuilder, LimitExceededError, NotFoundError, Sandbox as DaytonaSandbox,
+  AuthenticationError, ConflictError, FeatureNotEnabledError, ImageBuilder, LimitExceededError, NotFoundError, Sandbox as DaytonaSandbox,
 } from '@daytona/sdk/v2';
-import type { CreateSandboxOptions } from '@daytona/sdk/v2';
+import type { CreateSandboxOptions, MacReservation } from '@daytona/sdk/v2';
 import { resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle, errorText } from '@computesdk/provider';
 import { defineProvider, escapeShellArg, extendFromNowMs, lifetimeSeconds, TIMEOUT_EXIT_CODE } from '@computesdk/provider';
 
@@ -15,7 +15,10 @@ import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, ProcessRuntimeOptions, RunCommandOptions,
 } from '@computesdk/provider';
 import {
+  DAYTONA_MACOS_IMAGE,
   DEFAULT_LIFETIME_S,
+  daytonaOs,
+  isDaytonaMacRequest,
   daytonaCommandLimit,
   daytonaLifetimeFor,
   daytonaMetadata,
@@ -23,6 +26,8 @@ import {
   daytonaSizes,
   daytonaV0Metadata,
   daytonaPauseCapabilities,
+  daytonaSnapshotCapabilities,
+  daytonaOciImages,
 } from './metadata';
 import type { DaytonaConfig, DaytonaLifetimePlan } from './metadata';
 
@@ -101,12 +106,147 @@ async function daytonaTimeoutAt(sandbox: DaytonaSandbox): Promise<Date | null> {
 }
 
 /**
+ * A create refused because no Mac the organization reserved has room, as
+ * opposed to a broken request (https://www.daytona.com/docs/troubleshooting.md,
+ * "macOS reservations"). Routing treats it like any provider out of capacity.
+ */
+const MAC_CAPACITY_CODES = new Set([
+  'NO_ACTIVE_RESERVATION', 'NO_FREE_SLOT', 'NO_MAC_AVAILABLE', 'MAC_DISK_FULL',
+  'AUTO_RESERVE_LIMIT_REACHED', 'RESERVATION_UNAVAILABLE', 'PLACEMENT_UNAVAILABLE',
+]);
+
+// The most pages of the organization's reservations read before a Mac create,
+// at the largest page Daytona serves. Ended and released reservations stay
+// listed, and auto-reserve buys a new one each time, so an active one can sit
+// past the first page.
+const MAC_RESERVATION_PAGES = 5;
+const MAC_RESERVATION_PAGE_SIZE = 200;
+
+/**
+ * The region for a Mac create that names none. Daytona refuses a Mac create
+ * without a region when the organization can use Macs in several regions (400
+ * "region is required: several Mac regions are available (…)"), so name the
+ * region of one of the organization's own Mac reservations: the one the caller
+ * named (read by its id), else the first active one with room for the size,
+ * else the first active one (Daytona then answers NO_FREE_SLOT, read as no Mac
+ * capacity). With no active reservation, name none and let Daytona answer: a
+ * region could make the organization's auto-reserve buy a 24-hour Mac, and
+ * whether auto-reserve is on can't be read. A failed lookup also leaves the
+ * create to Daytona, with what was read before it.
+ */
+async function macReservationRegion(
+  d: DaytonaV2Client, reservationId: unknown, resources: { cpu?: number; memoryMib?: number; diskMib?: number } | undefined,
+): Promise<string | undefined> {
+  if (typeof reservationId === 'string' && reservationId !== 'new') {
+    try {
+      return (await d.reservations.get(reservationId)).region;
+    } catch {
+      return undefined;
+    }
+  }
+  const hasRoom = ({ capacity, resourcesUsed: used }: MacReservation) => capacity === undefined || (
+    capacity.cores - used.cores >= (resources?.cpu ?? 1)
+    && capacity.memoryMib - used.memoryMib >= (resources?.memoryMib ?? 1)
+    && capacity.diskMib - used.diskMib >= (resources?.diskMib ?? 1)
+  );
+  let firstActive: MacReservation | undefined;
+  let cursor: string | undefined;
+  try {
+    for (let page = 0; page < MAC_RESERVATION_PAGES; page++) {
+      const { items, nextCursor } = await d.reservations.list({
+        limit: MAC_RESERVATION_PAGE_SIZE, ...(cursor !== undefined && { cursor }),
+      });
+      for (const reservation of items) {
+        if (reservation.status !== 'active') continue;
+        if (hasRoom(reservation)) return reservation.region;
+        firstActive ??= reservation;
+      }
+      if (nextCursor === undefined) break;
+      cursor = nextCursor;
+    }
+  } catch {
+    // A failed page: go with what was read.
+  }
+  return firstActive?.region;
+}
+
+/**
+ * A Mac: `createMacos` from `base-macos` (or a captured macOS image named as the
+ * template), sized in Mac cores and MiB. Daytona's lifetime timeout can't be
+ * turned off and defaults to 300 s, so the requested lifetime is always sent, and
+ * a non-persistent Mac is deleted when it ends, freeing its slot on the Mac.
+ * Reservations stay the organization's own: an omitted `reservation` uses any
+ * fitting one, or lets the organization's auto-reserve setting buy one.
+ */
+async function createMacosSandbox(config: DaytonaConfig, options: CreateInstanceOptions & Record<string, any>, timeoutMs: number) {
+  const {
+    timeout: _timeout, envs, name, metadata, templateId, snapshotId, sandboxId: _sandboxId, namespace: _namespace,
+    directory: _directory, ports, runtime: _runtime, language: _language, image: nativeImage, entrypoint, snapshot: nativeSnapshot,
+    signal: _signal, ephemeral: _ephemeral, autoStopInterval, autoDeleteInterval: _autoDeleteInterval, autoArchiveInterval: _autoArchiveInterval,
+    lifecyclePolicy, sandboxClass: _sandboxClass, ...providerOptions
+  } = options;
+  if (nativeImage !== undefined || entrypoint !== undefined) {
+    throw new Error('Daytona macOS sandboxes boot a Daytona macOS image (base-macos, or one captured from a Mac), not a registry image');
+  }
+  if (snapshotId !== undefined || nativeSnapshot !== undefined) {
+    throw new Error('Daytona macOS sandboxes cannot restore a Linux snapshot; name a captured macOS image as the template instead');
+  }
+  const createOptions: Record<string, any> = { ...providerOptions };
+  if (Array.isArray(ports) && ports.length > 0) {
+    createOptions.ports = ports.map((port: number | { port: number }) => typeof port === 'number' ? { port } : port);
+  }
+  if (envs && Object.keys(envs).length > 0) createOptions.env = envs;
+  if (name) createOptions.name = name;
+  if (metadata && typeof metadata === 'object') {
+    createOptions.labels = Object.fromEntries(Object.entries(metadata).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+  }
+  // A persistent Mac stops at its lifetime, keeping its disk; any other Mac is
+  // deleted. Idling out ends it the same way, so idle never deletes a persistent Mac.
+  const onTimeout = createOptions.persistent === true ? 'stop' : 'delete';
+  createOptions.lifecyclePolicy = {
+    timeoutSeconds: lifetimeSeconds(timeoutMs),
+    onTimeout,
+    ...(typeof autoStopInterval === 'number' && autoStopInterval > 0 && { idleExpirySeconds: autoStopInterval * 60, onIdleTimeout: onTimeout }),
+    ...lifecyclePolicy,
+  };
+  const d = client(config);
+  if (createOptions.region === undefined) {
+    const region = await macReservationRegion(d, createOptions.reservation, createOptions.resources);
+    if (region !== undefined) createOptions.region = region;
+  }
+  let session: DaytonaSandbox;
+  try {
+    session = await d.createMacos(templateId || DAYTONA_MACOS_IMAGE, createOptions as any);
+  } catch (error) {
+    const code = String((error as { code?: unknown }).code ?? '');
+    if (MAC_CAPACITY_CODES.has(code)) {
+      throw Object.assign(new Error(`Daytona has no reserved Mac with room for this sandbox (${code}): ${errorText(error)}`), { cause: error });
+    }
+    if (error instanceof FeatureNotEnabledError || code === 'FEATURE_NOT_ENABLED') {
+      throw Object.assign(new Error(`macOS sandboxes are not enabled for this Daytona organization: ${errorText(error)}`), { cause: error });
+    }
+    throw error;
+  }
+  const mayExist = Boolean(createOptions.name || createOptions.idempotencyKey);
+  const usable = () => session.state === 'started' || (mayExist && (session.state === 'paused' || session.state === 'stopped'));
+  if (createOptions.waitSeconds !== 0 && !usable()) {
+    await session.refreshData().catch(() => {});
+    if (!usable()) {
+      if (!mayExist) await d.delete(session.id).catch(() => {});
+      throw new Error(`macOS sandbox ${session.id} was still ${session.state} when the create wait ended`);
+    }
+  }
+  return { instance: session, instanceId: session.id };
+}
+
+/**
  * Create a Daytona provider instance using the factory pattern
  */
 export const daytona = (config: DaytonaConfig & ProcessRuntimeOptions) => defineProvider<DaytonaSandbox, DaytonaConfig>({
   name: 'daytona',
   regions: daytonaRegions,
   sizes: daytonaSizes,
+  os: daytonaOs,
   methods: {
     instances: {
       create: async (config: DaytonaConfig, options?: CreateInstanceOptions) => {
@@ -124,6 +264,10 @@ export const daytona = (config: DaytonaConfig & ProcessRuntimeOptions) => define
           ?? (config.timeout !== undefined && config.timeout > 0 ? config.timeout : DEFAULT_LIFETIME_S * 1000);
 
         try {
+          // A Mac boots through createMacos, never the Linux create (`os: 'macos'` → `sandboxClass`).
+          if (isDaytonaMacRequest(options as { sandboxClass?: unknown })) {
+            return await createMacosSandbox({ ...config, apiKey }, (options || {}) as CreateInstanceOptions & Record<string, any>, timeout);
+          }
           const d = client({ ...config, apiKey });
 
           const {
@@ -395,6 +539,7 @@ export const daytona = (config: DaytonaConfig & ProcessRuntimeOptions) => define
 
       lifetime: daytonaLifetimeFor(config),
       commandLimit: daytonaCommandLimit,
+      ociImages: daytonaOciImages,
       // `timeoutSeconds` re-anchors the deadline from now (SDK v2/Sandbox.d.ts updateLifecyclePolicy),
       // so it gets what's left until `lifecyclePolicy.timeoutAt` (read fresh; v2/types.d.ts
       // SandboxLifecycle) plus `ms`. A sandbox reporting no deadline is left as it is.
@@ -408,7 +553,7 @@ export const daytona = (config: DaytonaConfig & ProcessRuntimeOptions) => define
 
     // v2 snapshots capture memory and disk of a running sandbox.
     snapshot: {
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: daytonaSnapshotCapabilities,
       create: async (config: DaytonaConfig, sandboxId: string, options?: { name?: string }) => {
         try {
           const requested = options?.name || `snapshot-${Date.now()}`;

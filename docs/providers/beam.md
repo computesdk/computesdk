@@ -50,9 +50,40 @@ To call Beam directly from your own code with your own credentials, use the adap
 - Native `cpu` or `memory` with `sizeClass` is a `conflict`.
 - `snapshotId` (checkpoint restore) and `sandboxId` are `unsupported`: the restore keeps the checkpoint's resources.
 - `cpuTier: 'shared'` caps at 8 vCPU / 16 GiB, so `2xl` and `3xl` are `unsupported` there.
-- `gpu`, `gpuCount` or `pool` placement is `unknown`: Beam lists no CPU/RAM limits for it.
+- `pool` placement is `unknown`: Beam lists no CPU/RAM limits for it.
+- A GPU box (`gpuClass`, or native `gpu`/`gpuCount`) takes the size's CPU and memory like any other.
+
+With neither `sizeClass` nor `memory`, a sandbox gets 1 GiB of memory.
 
 See [Sandbox sizes](../reference/sizes.md).
+
+## GPUs
+
+`gpuClass` ([Sandbox GPUs](../reference/gpus.md)) sends beam-js `gpu` and `gpuCount`. The models are beam-js's `GpuType` enum:
+
+```typescript
+const sandbox = await provider.instances.create({ sizeClass: 'lg', gpuClass: { model: 'h100' } });
+// beam-js Sandbox config: { cpu: 4, memory: 8192, gpu: 'H100', gpuCount: 1, ... }
+```
+
+| `gpuClass` model | Beam `gpu` |
+| --- | --- |
+| `t4`, `l4`, `l40s`, `h100` | `T4`, `L4`, `L40S`, `H100` |
+| `a10g` | `A10G` (Beam's card is the AWS A10G; Modal's `a10` is a different key) |
+| `a100-40`, `a100-80` | `A100-40`, `A100-80` |
+| `a6000` | `A6000` |
+| `rtx-4090` | `RTX4090` |
+
+- One GPU per box: more are "enabled on request", and Beam VMs take at most one.
+- Every box is on-demand: Beam sells no spot GPUs (spot is a CPU tier), so `spot: true` boots on-demand.
+- `sizeClass` sets the host CPU and memory; Beam prices them apart from the GPU and lists no per-GPU cap.
+- `snapshotId` and `sandboxId` with `gpuClass` are `unsupported`: a checkpoint restore takes no options, so it would boot without the GPU.
+- H200, B200 and B300 are on Beam's pricing page but not in beam-js's `GpuType`, so they are not declared yet.
+- Native `gpu`/`gpuCount` still pass through untouched; they can't be combined with `gpuClass`.
+
+## VMs and containers
+
+Sandboxes run in containers by default. Pass `useVm: true` to `instances.create` for a VM. A snapshot restores the way it was taken.
 
 ## Lifecycle
 
@@ -106,5 +137,7 @@ interface BeamConfig {
   gatewayUrl?: string;
   /** Request timeout in milliseconds */
   timeout?: number;
+  /** Absolute path of an existing folder commands start in and relative file paths use. Defaults to Beam's /mnt/code; /root is on the sandbox's own disk */
+  workdir?: string;
 }
 ```

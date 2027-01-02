@@ -379,13 +379,71 @@ than `maxMs` (or there is no maximum). Cite the source next to the declaration.
 
 ### `metadata.ts`
 
-Adapters with a `./metadata` entry export the same lifetime, `extendable` and
-pause declarations from it; `index.ts` imports them from there, so the two can't drift.
+Adapters with a `./metadata` entry export the same lifetime, `extendable`,
+pause, command limit and capability declarations (§3b) from it; `index.ts`
+imports them from there, so the two can't drift. An adapter that declares any
+§3b capability needs a `./metadata` entry: routers, the ComputeSDK platform
+among them, read declarations there without loading the vendor SDK, and an
+adapter without one reads as declaring nothing. A `metadata.test.ts` checks the
+entry answers like the full adapter and imports nothing but
+`@computesdk/provider` and `computesdk` types.
 
 ### Tests
 
 Unit-test (mocked vendor SDK): the timeout → native field mapping (default,
 rounding, restore path), `extendLifetime` and pause/resume.
+
+## 3b. Capabilities
+
+Each of these is a claim about the vendor, declared by the adapter and in
+`./metadata`. Declaring nothing means the provider doesn't have it, so declare
+one only when the adapter does all of it, and write next to the declaration why
+the vendor qualifies (the API, the doc, or the live run it rests on). The
+conformance suite (§5) exercises each declared capability live. Routers read
+these declarations; there is no list to edit anywhere else.
+
+### `snapshot.capabilities` — when a snapshot can seed a new instance
+
+Implement `snapshot.create` / `list` / `delete`, and declare `capabilities`
+(`SnapshotCapabilities`) only when both halves work: `snapshot.create` captures
+a running instance, and `create({ snapshotId })` boots a **new** instance from
+it. A vendor whose snapshots can only roll the same instance back declares
+none.
+
+| Field | Declare |
+|---|---|
+| `scope` | `rootfs` for the whole root filesystem; `volume` when only the volume at `path` survives |
+| `memory` | Whether running processes and memory survive a restore |
+| `destroysSource` / `source` | What `snapshot.create` leaves of the source: `kept`, `stopped` or `destroyed` |
+| `excludes` | Paths in `scope` a restore doesn't keep (tmpfs `/tmp`, mounts) |
+| `fork` | One snapshot boots any number of independent instances |
+| `readiness` | `eventual` when `snapshot.create` returns before the snapshot can be restored; implement `waitUntilReady` then |
+| `createOptions` | Create options the source instance needs for snapshots to work |
+
+### `concurrentCommands: true` — when overlapping commands run together
+
+Declare it when two `runCommand` calls on one instance, issued without waiting
+for each other, run at the same time: each is its own exec on the vendor, and
+neither fails or waits for the other. Leave it unset when the vendor runs one
+command at a time or rejects an overlapping call, and until you have seen two
+overlap: callers that need parallel commands (a CI job's setup steps, say) run
+them one after another on a provider without it.
+
+### `ociImages: true` — when create's `image` boots any public OCI image
+
+Declare it when `create({ image })` boots any public image reference
+(`node:24-bookworm`, `ghcr.io/org/app:tag`, a digest pin) as the instance,
+building or converting it on first use if the vendor must. An `image` that
+only names a template or an image registered with the vendor first doesn't
+qualify.
+
+### `docker` — when the vendor supplies a running Docker daemon
+
+Declare `{ createOptions }` (`DockerCapabilities`) when a create with those
+options boots an instance whose Docker daemon runs containers, with nothing to
+install: a create flag, a vendor image that starts dockerd, or a mounted
+daemon socket. A VM that merely lets a caller install and start dockerd
+declares nothing.
 
 ## 4. Optional Methods
 
@@ -449,6 +507,16 @@ runProviderTestSuite({
   skipIntegration: !process.env.MY_PROVIDER_API_KEY,
 });
 ```
+
+With credentials, the suite checks each §3b declaration live: declared
+`snapshot.capabilities` snapshot a running instance and restore it into a new
+one (and a second, independent one with `fork`); `concurrentCommands` runs two
+overlapping four-second commands and checks they started together;
+`ociImages` boots `alpine:3.20` through `image` and reads its release file;
+`docker` creates with its `createOptions` and runs that image through
+`docker run`. A declaration the live run can't back up is a bug in the
+declaration; run it through the Provider Test workflow (§10) before relying on
+it.
 
 ## 6. Add a README
 

@@ -1,0 +1,29 @@
+{
+  "name": "computesdk-router",
+  "displayName": "ComputeSDK",
+  "description": "Cloud sandboxes for Claude through the ComputeSDK sandbox router: create Linux, macOS, Windows and GPU sandboxes, run commands, files and coding agents, share live preview URLs, drive Actions CI runs, check provider keys and read benchmark results. Connects to the ComputeSDK remote MCP server with OAuth sign-in.",
+  "version": "0.3.0",
+  "author": {
+    "name": "ComputeSDK",
+    "url": "https://www.computesdk.com"
+  },
+  "homepage": "https://www.computesdk.com",
+  "repository": "https://github.com/computesdk/computesdk",
+  "license": "MIT",
+  "keywords": [
+    "sandboxes",
+    "cloud-sandboxes",
+    "sandbox-router",
+    "code-execution",
+    "gpu",
+    "agents",
+    "coding-agents",
+    "ci",
+    "actions",
+    "benchmarks",
+    "mcp"
+  ],
+  "privacyPolicyUrl": "https://www.computesdk.com/privacy",
+  "documentationUrl": "https://docs.computesdk.com/platform/mcp",
+  "icon": "./.claude-plugin/icon.png"
+}

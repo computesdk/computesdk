@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsup'
 
 export default defineConfig({
-  entry: ['src/index.ts', 'src/worker.ts'],
+  entry: { index: 'src/index.ts', 'kedge-worker': 'src/worker.ts' },
   shims: true,
   format: ['cjs', 'esm'],
   dts: true,

@@ -24,7 +24,7 @@ import type {
   ListSnapshotsOptions,
   RunCommandOptions,
 } from '@computesdk/provider';
-import { spritesCommandLimit, spritesLifetime, spritesSizes, spritesPauseCapabilities } from './metadata';
+import { spritesCommandLimit, spritesLifetime, spritesSizes, spritesPauseCapabilities, spritesSnapshotCapabilities } from './metadata';
 import type { SpritesConfig } from './metadata';
 
 export { spritesMetadata } from './metadata';
@@ -874,10 +874,11 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
             ...providerOptions,
           };
           if (image) body.config = { ...(body.config ?? {}), image_url: image };
-          // S2 warm-stops a sprite after 30 s with no exec open, killing its
-          // background processes. A sandbox should keep them: suspend instead
-          // (processes resume as they were), after the caller's timeout or
-          // 5 minutes. Caller-set config wins; v1 ignores these fields.
+          // S2 puts a sprite to sleep 30 s after its last exec or request to
+          // its URL: it suspends the sprite, freezing its processes until the
+          // next one. A sandbox's background work should keep running, so it
+          // sleeps only after the caller's timeout, or 5 minutes. Caller-set
+          // config wins; v1 ignores these fields.
           body.config = {
             auto_idle: 'suspend',
             idle_timeout_ms: Math.min(Math.max(Math.round(_timeout ?? S2_DEFAULT_IDLE_MS), S2_MIN_IDLE_MS), S2_MAX_IDLE_MS),
@@ -1084,15 +1085,7 @@ export const sprites = defineProvider<SpritesSandbox, SpritesConfig, any, Sprite
     // S2 only: checkpoint the source (live, disk and services, no memory),
     // then fork it into a holder sprite that restores fork from.
     snapshot: {
-      capabilities: {
-        scope: 'rootfs',
-        memory: false,
-        destroysSource: false,
-        source: 'kept',
-        fork: true,
-        readiness: 'eventual',
-        excludes: ['/dev/shm'],
-      },
+      capabilities: spritesSnapshotCapabilities,
 
       create: async (config: SpritesConfig, instanceId: string, options?: CreateSnapshotOptions): Promise<SpritesSnapshot> => {
         const { token, baseUrl } = credentials(config);

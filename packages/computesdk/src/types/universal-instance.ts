@@ -6,6 +6,8 @@
  * this shape (re-exported as InstanceInterface).
  */
 
+import type { GatewayTiming } from '../router/timing';
+
 /**
  * Code execution result
  */
@@ -23,6 +25,31 @@ export interface CommandResult {
   stderr: string;
   exitCode: number;
   durationMs: number;
+  /**
+   * True when the command was killed because it ran past its `timeout`.
+   * `exitCode` is then 124, as with coreutils `timeout`, so check this flag
+   * to tell a timeout from a command that exited 124 itself. Absent when the
+   * command finished on its own or the provider can't tell.
+   */
+  timedOut?: boolean;
+  /**
+   * True when `stdout` or `stderr` holds only the end of what the command
+   * wrote: the transport returned the last part of a stream too large to
+   * carry whole. `stdoutBytes`/`stderrBytes` give the full sizes.
+   */
+  truncated?: boolean;
+  /** Bytes the command wrote to stdout, when the provider reports it (more than `stdout` holds when `truncated`). */
+  stdoutBytes?: number;
+  /** Bytes the command wrote to stderr, when the provider reports it (more than `stderr` holds when `truncated`). */
+  stderrBytes?: number;
+  /**
+   * Whose time the request spent, on a command run through the ComputeSDK
+   * gateway: the gateway's own, the provider's, and a command's run through
+   * ComputeSDK's in-sandbox Runtime. Absent from other providers, from a
+   * command over 790 s (it runs as a tracked process), and from servers that
+   * predate it.
+   */
+  timing?: GatewayTiming;
 }
 
 /**
@@ -205,6 +232,13 @@ export interface Snapshot {
  * What a provider's snapshots keep, and what the source instance needs.
  * Callers read this before snapshotting, e.g. to create the source with
  * `createOptions` and write state they expect to survive under `path`.
+ *
+ * Declaring it is a claim of both halves: `snapshot.create` captures a
+ * running instance, and `create({ snapshotId })` boots a new instance from
+ * that snapshot. A provider whose snapshots can't seed a new instance declares
+ * none. The conformance suite (`runProviderTestSuite`) round-trips the claim
+ * live, and adapters with a `./metadata` entry declare the same object there
+ * (`snapshot.capabilities`), so routers can read it without the vendor SDK.
  */
 export interface SnapshotCapabilities {
   /** `rootfs`: the whole root filesystem. `volume`: only the volume at `path`. */
@@ -307,6 +341,19 @@ export type DeclaredCommandLimit = (
   | { readonly routed: true; readonly defaultMs?: never; readonly maxMs?: never; readonly unbounded?: never; readonly unknown?: never }
   | { readonly unknown: true; readonly defaultMs?: number; readonly maxMs?: never; readonly unbounded?: never; readonly routed?: never }
 );
+
+/**
+ * How to get an instance with a running Docker daemon
+ * (`provider.sandbox.docker`). Declared only when the provider itself supplies
+ * the daemon (a create flag, a vendor image that starts dockerd, or a mounted
+ * daemon socket): `docker run` works for the user `runCommand` runs as, with
+ * nothing to install. A VM that merely lets a caller install and start dockerd
+ * declares nothing.
+ */
+export interface DockerCapabilities {
+  /** Create options that boot an instance with the daemon running. */
+  createOptions?: Record<string, unknown>;
+}
 
 /**
  * What `instance.pause()`/`resume()` keep, and what the instance needs.
@@ -509,8 +556,10 @@ export interface CreateInstanceOptions extends InstanceResourceOptions {
    * Native CPU/RAM/tier selectors cannot be combined with this field.
    * Standard root/resource context requires enumerable own string-key data
    * properties; callable options, accessors and non-enumerable controls reject.
+   * Either spelling, in any case: `lg` or `large` (`INSTANCE_SIZE_NAMES`);
+   * adapters see the size class.
    */
-  sizeClass?: import('../sizes').InstanceSizeClass;
+  sizeClass?: import('../sizes').InstanceSizeInput;
   /**
    * Standard US placement area (`us`, `us-east`, `us-central`, `us-south`, `us-west`),
    * or an ordered list of them. Never aliases a provider-native `region`.
@@ -531,6 +580,14 @@ export interface CreateInstanceOptions extends InstanceResourceOptions {
    * which sets the host CPU/RAM where the provider lets them be set apart from the GPU.
    */
   gpuClass?: import('../gpus').GpuRequest;
+  /**
+   * Standard operating system: `linux`, `macos` or `windows`. Never aliases a provider-native
+   * selector (Tuist's `platform`, Namespace's `shape.os`, EC2's `platform`). A requirement, not a
+   * preference: a provider that does not declare the OS fails before create, and
+   * compute moves on to the next provider when it may select another. Omitted: the
+   * provider's own default, which is Linux for every adapter that declares nothing.
+   */
+  os?: import('../os').InstanceOs;
   /**
    * Select the provider's ephemeral compute surface when it offers both
    * ephemeral and persistent instances.

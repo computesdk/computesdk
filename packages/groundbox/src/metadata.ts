@@ -13,6 +13,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface GroundboxConfig {
@@ -106,6 +107,12 @@ export const groundboxCommandLimit: DeclaredCommandLimit = { maxMs: 300_000, def
 export const groundboxPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ */
+export const groundboxSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false, source: 'kept', fork: true, readiness: 'eventual' };
+
+/**
  * The provider's declarations for a config, matching `groundbox(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider`
  * builds them, without the SDK.
@@ -115,11 +122,13 @@ export function groundboxMetadata(config: GroundboxConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'groundbox',
     sizes: createInstanceSizeManager(config, groundboxSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...groundboxLifetimeFor(config), extendable: true }, pause: groundboxPauseCapabilities, commandLimit: groundboxCommandLimit },
+    snapshot: { capabilities: groundboxSnapshotCapabilities },
   };
 }

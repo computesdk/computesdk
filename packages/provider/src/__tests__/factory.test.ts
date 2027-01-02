@@ -860,6 +860,14 @@ describe('lifetime contract', () => {
     expect(() => capped({ commandLimit: { maxMs: 1, unbounded: true } }).provider.sandbox).toThrow(/exactly one/)
   })
 
+  it('exposes overlapping commands, OCI images and a Docker daemon only when declared', () => {
+    const docker = { createOptions: { dockerSockPath: '/var/run/docker.sock' } }
+    const declared = capped({ concurrentCommands: true, ociImages: true, docker }).provider.sandbox
+    expect([declared.concurrentCommands, declared.ociImages, declared.docker]).toEqual([true, true, docker])
+    const silent = capped().provider.sandbox
+    expect([silent.concurrentCommands, silent.ociImages, silent.docker]).toEqual([undefined, undefined, undefined])
+  })
+
   it('passes a timeout above maxMs to the provider and refuses only a non-positive one', async () => {
     const { sandbox, provider } = capped()
     expect(await refusal(provider.sandbox.create({ timeout: 0 }))).toMatchObject({ name: 'InstanceLifetimeError', code: 'invalid' })

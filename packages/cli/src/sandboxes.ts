@@ -44,11 +44,15 @@ import { registerBillingCommands } from './sandbox-billing.js';
 import { syncOnce, sourceFilter, type SyncPlan } from './sync.js';
 import { localTree } from './sync-fs.js';
 import { creationClient } from './onboarding.js';
+import { registerSandboxAgentCommands } from './sandbox-agents.js';
 import { addGroupFlags, createGroup, groupFields, printGroup, printGroupNextSteps, registerGroupCommands, type GroupFlagOpts } from './groups.js';
 import { execute, execCommand, execTimeout, type ExecOpts } from './exec.js';
 import { checkLifetime, checkTimeoutCoversMinimum, formatDuration, parseDuration, parseTimeoutMs } from './lifetime.js';
 import { PAUSE_HELP, parsePauseMode, pauseLines, printPause, printResume, runsUntil, type PauseResponse, type ResumeResponse } from './pause.js';
 import { parseConnectionFlag, registerConnectionsCommand, registerTemplatesCommand, resolveScriptInput } from './templates-connections.js';
+import { registerBackupsCommand, registerSandboxDirectOpsCommands } from './sandbox-ops.js';
+import { OS_HELP, parseOs } from './os.js';
+import { canonicalPlatformSize, parsePlatformSize, PLATFORM_SIZE_SPELLINGS, PLATFORM_SIZES, SIZE_EXACT_HELP } from './sizes.js';
 
 // ─── Wire types (mirror benchmarks-platform lib/sandboxes) ──────────────────
 // The definitions moved to @computesdk/platform in cli 2.x — re-exported here
@@ -121,7 +125,7 @@ function formatLocalTime(iso: string): string {
 function printSandbox(s: SandboxSummary, verbose = false): void {
   const p = s.placement;
   console.log(
-    `${pc.cyan(s.id)}  ${s.status}  ${p?.box?.provider ?? s.provider ?? '—'} · ${placementLane(p?.source)}  ${p?.size ?? '—'}  ${p ? shortRate(p.rate) : '—'}`,
+    `${pc.cyan(s.id)}  ${s.status}  ${p?.box?.provider ?? s.provider ?? '—'} · ${placementLane(p?.source)}${s.os === 'macos' ? ' · macOS' : s.os === 'windows' ? ' · Windows' : ''}  ${p?.size ?? '—'}  ${p ? shortRate(p.rate) : '—'}`,
   );
   if (s.label) {
     console.log(`  label: ${s.label}   created: ${formatLocalTime(s.createdAt)}`);
@@ -129,7 +133,7 @@ function printSandbox(s: SandboxSummary, verbose = false): void {
   if (s.destroyError) console.log(`  destroyError: ${pc.red(s.destroyError)}`);
   for (const line of pauseLines(s, formatLocalTime)) console.log(line);
   if (!verbose) return;
-  console.log(`  providerSandboxId: ${s.providerSandboxId ?? '—'}   commands: ${s.commandCount}`);
+  console.log(`  providerSandboxId: ${s.providerSandboxId ?? '—'}   commands: ${s.commandCount}${s.os === undefined ? '' : `   os: ${s.os}`}`);
   if (s.image !== undefined) {
     console.log(`  image: ${s.image ?? '—'}${s.requestedImage !== null && s.requestedImage !== s.image ? `  ${pc.dim(`(requested: ${s.requestedImage})`)}` : ''}`);
   }
@@ -182,6 +186,10 @@ interface SandboxQuoteWire {
   requiredHoldUsd?: number;
   topUpPath?: string;
   houseSpread?: SandboxPlan['houseSpread'];
+  /** `exact` when the quote held the size to its exact shape. */
+  sizeMatch?: 'minimum' | 'exact';
+  /** Set when the pick boots a bigger shape than the size (a size is a minimum without --size-exact). */
+  sizeNote?: string;
 }
 
 
@@ -237,6 +245,8 @@ function printQuote(q: SandboxQuoteWire, timeoutMs?: string): void {
     const provider = safeTerm(p.box?.provider ?? p.provider);
     row('Lands on', `${provider} · ${placementLane(p.source)} · ${safeTerm(p.size ?? p.box?.sizeName ?? 'custom size')}`);
     row('Rate', q.rateUsd ? formatRateAllUnits(q.rateUsd) : q.rate ? formatUsdPer(q.rate) : '—');
+    if (q.sizeNote) row('Size', pc.yellow(safeTerm(q.sizeNote)));
+    else if (q.sizeMatch === 'exact') row('Size', 'exact shape');
     if (p.source === 'own-key') {
       row('Billing', `billed by ${provider} to your account`);
     } else if (q.requiredHoldUsd !== undefined) {
@@ -574,7 +584,9 @@ function addCreateFlags(c: Command): Command {
     .option('--ignore <names>', 'never place on these providers for this create, e.g. e2b or e2b,modal')
     // Pre-router: walk exactly these BYOK providers. --provider + --byok covers it.
     .addOption(new Option('--order <providers>').hideHelp())
-    .option('--size <size>', 'platform size: small (1 vCPU/2 GiB), medium, large, xlarge, 2xlarge (16/32 GiB), 3xlarge (32/64 GiB); default medium')
+    .option('--size <size>', `platform size, either spelling: ${PLATFORM_SIZE_SPELLINGS}. ${'Linux defaults to medium; a Mac (--os macos) comes in large and up, and no --size gets each provider\'s smallest Mac'}`)
+    .option('--size-exact', SIZE_EXACT_HELP)
+    .option('--os <os>', OS_HELP)
     .option('--region <regions>', REGION_HELP)
     .addOption(new Option('--region-class <areas>').hideHelp())
     .option('--region-prefer', REGION_PREFER_HELP)
@@ -603,8 +615,8 @@ function addCreateFlags(c: Command): Command {
 
 interface CreateFlagOpts {
   order?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; label?: string; image?: string; snapshotId?: string;
-  size?: string; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string; minLifetime?: string; pause?: string;
-  region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean;
+  size?: string; sizeExact?: boolean; cpus?: string; memoryMb?: string; diskMb?: string; timeoutMs?: string; minLifetime?: string; pause?: string;
+  os?: string; region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean;
   maxPrice?: string; maxPricePer?: string; market?: boolean; orderType?: string;
   template?: string; module?: string[]; connection?: string[]; repo?: string[]; prompt?: string; setupScript?: string;
   secret?: string[];
@@ -760,7 +772,10 @@ function buildCreateBody(opts: CreateFlagOpts): Record<string, unknown> {
   }
   Object.assign(body, routerOverrides(opts));
   if (opts.order) body.providerOrder = opts.order.split(',').map((s) => s.trim());
-  if (opts.size) body.size = opts.size;
+  if (opts.size) body.size = parsePlatformSize(opts.size);
+  if (opts.sizeExact) body.sizeMatch = 'exact';
+  const os = parseOs(opts.os);
+  if (os !== undefined) body.os = os;
   Object.assign(body, region);
   if (opts.label) body.label = opts.label;
   if (opts.image) body.image = opts.image;
@@ -859,8 +874,11 @@ function printSandboxOptions(o: SandboxOptionsWire): void {
   }
   const sizeNames = [...new Set(o.options.flatMap((row) => (row.account === 'managed' ? row.sizes.map((size) => size.name) : [])))]
     .filter((name) => name !== 'default');
-  const order = ['small', 'medium', 'large', 'xlarge'];
-  sizeNames.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  // Smallest first, every platform size (a Mac comes in large, xlarge and 2xlarge); a size this
+  // CLI doesn't know yet (one the platform added later) goes after them, never ahead of xsmall.
+  const order: readonly string[] = PLATFORM_SIZES;
+  const rank = (name: string) => (order.includes(name) ? order.indexOf(name) : order.length);
+  sizeNames.sort((a, b) => rank(a) - rank(b));
   const providerWidth = Math.max(8, ...o.options.map((row) => (row.account === 'byok' && row.region ? `${row.provider}:${row.region}` : row.provider).length));
   const cell = (text: string) => text.padEnd(11);
   console.log(pc.dim(`${'Provider'.padEnd(providerWidth)}  ${'Account'.padEnd(8)}  ${sizeNames.map(cell).join(' ')}`.trimEnd()));
@@ -894,9 +912,14 @@ function printSandboxOptions(o: SandboxOptionsWire): void {
   if (first !== null) console.log(pc.dim(`A plain \`compute new\` lands on ${first}. Pick one: compute new --${first} --size <size>`));
 }
 
-async function showSandboxOptions(opts: CommonOpts): Promise<void> {
+async function showSandboxOptions(opts: CommonOpts & { os?: string }): Promise<void> {
+  // Parsed before the client, so a bad --os fails without a request.
+  const os = parseOs(opts.os);
   const c = await client(opts);
-  output(opts, await c.get<SandboxOptionsWire>('/api/v1/sandboxes/options'), printSandboxOptions);
+  const options = os === undefined
+    ? await c.get<SandboxOptionsWire>('/api/v1/sandboxes/options')
+    : await c.get<SandboxOptionsWire>('/api/v1/sandboxes/options', { os });
+  output(opts, options, printSandboxOptions);
 }
 
 /**
@@ -1023,7 +1046,9 @@ async function previewPlacement(c: Awaited<ReturnType<typeof client>>, opts: Cre
   // --order and the market flags don't walk the router the quote describes.
   if (opts.order || opts.market || opts.orderType || opts.maxPrice) return;
   const params: Record<string, string | undefined> = {
-    size: opts.size,
+    size: opts.size === undefined ? undefined : canonicalPlatformSize(opts.size) ?? opts.size,
+    sizeMatch: opts.sizeExact ? 'exact' : undefined,
+    os: parseOs(opts.os),
     cpus: opts.cpus,
     memoryMb: opts.memoryMb,
     ephemeralDiskMb: opts.diskMb,
@@ -1119,12 +1144,17 @@ export function registerSandboxesCommands(program: Command): void {
 
   registerSandboxOperations(cmd);
   registerGroupCommands(cmd);
+  registerSandboxAgentCommands(cmd, {
+    addCreateFlags,
+    buildCreateBody: (opts) => buildCreateBody(opts as CreateFlagOpts),
+    resolveId: (argId, opts) => requireUuidOrImplicit(argId, opts).id,
+  });
 
   // Each spelling needs its own Command (Commander stores parser state and
   // its parent on the object); both sets use the registrations below.
   const shortcuts = new Command().enablePositionalOptions();
   registerSandboxOperations(shortcuts);
-  const rootCommands = new Set(['list', 'get', 'use', 'destroy', 'run', 'serve', 'exec', 'spawn', 'ps', 'logs', 'kill', 'wait', 'cp', 'url', 'templates', 'connections']);
+  const rootCommands = new Set(['list', 'get', 'use', 'destroy', 'run', 'serve', 'exec', 'spawn', 'ps', 'logs', 'kill', 'wait', 'cp', 'url', 'restart', 'move', 'resize', 'templates', 'connections', 'backups']);
   for (const sub of shortcuts.commands) {
     if (rootCommands.has(sub.name())) {
       sub.configureOutput({ outputError: usageErrorOutput });
@@ -1138,11 +1168,12 @@ function registerSandboxOperations(cmd: Command): void {
   cmd
     .command('options')
     .description('List what you can create sandboxes on: managed accounts with prices per size, and your BYOK providers, in router order')
+    .option('--os <os>', 'only providers that boot this OS: linux (the default), macos, whose managed accounts list Mac sizes at Mac prices, or windows')
     .option('--api-key <key>', 'platform API key (or COMPUTE_API_KEY)')
     .option('--base-url <url>', 'platform base URL')
     .option('--allow-untrusted-host', 'allow non-computesdk.com base URLs')
     .option('--json', 'print the raw response')
-    .action(async (opts: CommonOpts) => {
+    .action(async (opts: CommonOpts & { os?: string }) => {
       try {
         await showSandboxOptions(opts);
       } catch (e) {
@@ -1158,7 +1189,7 @@ function registerSandboxOperations(cmd: Command): void {
     const command = cmd
       .command(name, { hidden: name === 'quote' })
       .description('Show where a sandbox create would land, how it is billed, and the price — creates nothing')
-      .option('--size <size>', 'platform size: small, medium (default), large, xlarge, 2xlarge (16/32 GiB), 3xlarge (32/64 GiB)')
+      .option('--size <size>', `platform size, either spelling: ${PLATFORM_SIZE_SPELLINGS}. ${'Linux defaults to medium; a Mac (--os macos) comes in large and up, and no --size gets each provider\'s smallest Mac'}`)
       .option('--provider <names>', 'only these providers, through your router (e.g. daytona)')
       .option('--byok', 'only your own keys')
       .option('--managed', 'only ComputeSDK managed accounts')
@@ -1167,6 +1198,8 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--cpus <n>', 'CPU cores (raw resources instead of --size)')
       .option('--memory-mb <n>', 'memory in MB')
       .option('--disk-mb <n>', 'ephemeral disk in MB')
+      .option('--size-exact', SIZE_EXACT_HELP)
+      .option('--os <os>', OS_HELP)
       .option('--region <regions>', REGION_HELP)
       .addOption(new Option('--region-class <areas>').hideHelp())
       .option('--region-prefer', REGION_PREFER_HELP)
@@ -1181,14 +1214,16 @@ function registerSandboxOperations(cmd: Command): void {
       .option('--api-key <key>').option('--base-url <url>').option('--allow-untrusted-host')
       .option('--json', 'print the raw response');
     command.action(async (opts: CommonOpts & {
-      size?: string; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; cpus?: string; memoryMb?: string; diskMb?: string;
+      size?: string; sizeExact?: boolean; provider?: string; byok?: boolean; managed?: boolean; strategy?: string; ignore?: string; cpus?: string; memoryMb?: string; diskMb?: string;
       region?: string; regionClass?: string; regionOnly?: boolean; regionPrefer?: boolean; timeoutMs?: string; orderType?: string; market?: boolean;
-      maxPrice?: string; maxPricePer?: string; minLifetime?: string; pause?: string;
+      maxPrice?: string; maxPricePer?: string; minLifetime?: string; pause?: string; os?: string;
     }) => {
       try {
         const c = await client(opts);
         const params: Record<string, string | undefined> = {
-          size: opts.size,
+          size: opts.size === undefined ? undefined : parsePlatformSize(opts.size),
+          sizeMatch: opts.sizeExact ? 'exact' : undefined,
+          os: parseOs(opts.os),
           ...overrideParams(opts),
           cpus: opts.cpus,
           memoryMb: opts.memoryMb,
@@ -1984,6 +2019,15 @@ function registerSandboxOperations(cmd: Command): void {
       }
     });
 
+  const opsDeps = {
+    requireUuidOrImplicit,
+    resolveTwoArgTarget,
+    checkQuietJson,
+    printSnapshot,
+    formatLocalTime,
+  };
+  registerSandboxDirectOpsCommands(cmd, opsDeps);
+
   // One-off org override on every subcommand — sent as X-Org-Slug.
   for (const sub of cmd.commands) {
     sub.option('--org <slug>', 'organization slug for this command (or $COMPUTE_ORG)');
@@ -2001,7 +2045,8 @@ function registerSandboxOperations(cmd: Command): void {
   registerSettingsCommands(cmd, 'sandboxes', nestedCommon, { client, fail, output, usageErrorOutput });
   registerBillingCommands(cmd, nestedCommon, { client, fail, output });
   registerTemplatesCommand(cmd);
-  registerConnectionsCommand(cmd);
+  registerConnectionsCommand(cmd, requireUuidOrImplicit);
+  registerBackupsCommand(cmd, opsDeps);
 }
 
 /** Streams a process's daemon-buffered output to the console until `exit`. */

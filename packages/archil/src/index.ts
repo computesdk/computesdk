@@ -14,7 +14,7 @@
  */
 
 import type { ProcessRuntimeOptions } from '@computesdk/provider';
-import { archilLifetimeFor, archilCommandLimit } from './metadata';
+import { archilLifetimeFor, archilCommandLimit, archilConcurrentCommands, archilOciImages } from './metadata';
 import { defineProvider } from '@computesdk/provider';
 import {
   archilRegions,
@@ -22,6 +22,7 @@ import {
   regionToBaseUrl,
   resolveExecution,
   archilPauseCapabilities,
+  archilSnapshotCapabilities,
 } from './metadata';
 import type { ArchilConfig, ArchilExecutionMode } from './metadata';
 
@@ -592,6 +593,8 @@ const makeProvider = (archilConfig: ArchilConfig) => defineProvider<ArchilSandbo
     instances: {
       lifetime: archilLifetimeFor(archilConfig),
       commandLimit: archilCommandLimit,
+      concurrentCommands: archilConcurrentCommands,
+      ociImages: archilOciImages,
       create: async (config: ArchilConfig, options?: ArchilCreateOptions) => {
         const resolved = resolveConfig(config);
         const client = createClient(config, resolved);
@@ -1139,14 +1142,7 @@ const makeProvider = (archilConfig: ArchilConfig) => defineProvider<ArchilSandbo
     // and named with SNAPSHOT_NAME_PREFIX so it can be listed. create({
     // snapshotId }) forks it again. Forks must be deleted before their parent.
     snapshot: {
-      // A fork copies the VM's memory and whole disk, so restores keep the
-      // rootfs (including /tmp) and running processes; the source keeps running.
-      capabilities: {
-        scope: 'rootfs',
-        memory: true,
-        destroysSource: false,
-        createOptions: { ephemeral: false },
-      },
+      capabilities: archilSnapshotCapabilities,
 
       create: async (
         config: ArchilConfig,

@@ -3,7 +3,7 @@ import {
   type GpuCount, type GpuRequest, type InstanceGpuHost, type InstanceGpuManager, type InstanceGpuOffering,
   type InstanceGpuResolution,
 } from '../gpus';
-import type { InstanceSizeClass } from '../sizes';
+import { canonicalInstanceSizeClass } from '../sizes';
 import type { CreateInstanceOptions } from '../types/universal-instance';
 
 /** What a config (and, at create, these options) can boot. `reason` explains an empty list. */
@@ -75,7 +75,8 @@ export function createInstanceGpuManager<TConfig>(config: TConfig, resolver?: In
         reason: declared.reason ?? 'This provider declares no GPUs for this config.',
       } as const);
     }
-    const sizeClass = options?.sizeClass as InstanceSizeClass | undefined;
+    // Either spelling (`2xlarge` or `2xl`): the host check reads the size class.
+    const sizeClass = canonicalInstanceSizeClass(options?.sizeClass);
     const { matches, reason } = matchGpuOfferings(requested, declared.offerings, sizeClass);
     const offering = matches[0];
     if (offering === undefined) return Object.freeze({ ...base, status: 'unsupported', reason: reason! } as const);
@@ -106,6 +107,17 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
+/** Equal as data: object key order doesn't matter, array order does. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((each, i) => sameValue(each, b[i]));
+  }
+  if (!isPlainRecord(a) || !isPlainRecord(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]));
+}
+
 /**
  * Merge a GPU patch into create options. A plain-object field both sides set
  * (Daytona `resources`, which a standard size also fills) merges one level
@@ -119,12 +131,12 @@ export function applyGpuPatch<T extends Record<string, unknown>>(options: T, pat
       result[key] = value;
     } else if (isPlainRecord(current) && isPlainRecord(value)) {
       for (const [inner, innerValue] of Object.entries(value)) {
-        if (current[inner] !== undefined && JSON.stringify(current[inner]) !== JSON.stringify(innerValue)) {
+        if (current[inner] !== undefined && !sameValue(current[inner], innerValue)) {
           throw new InstanceGpuError('conflict', `cannot combine gpuClass with ${key}.${inner}`);
         }
       }
       result[key] = { ...current, ...value };
-    } else if (JSON.stringify(current) !== JSON.stringify(value)) {
+    } else if (!sameValue(current, value)) {
       throw new InstanceGpuError('conflict', `cannot combine gpuClass with ${key}`);
     }
   }

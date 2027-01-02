@@ -17,6 +17,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export const PROVIDER = 'mosaic' as const;
@@ -175,6 +176,15 @@ export const mosaicCommandLimit: DeclaredCommandLimit = { unknown: true, default
 export const mosaicPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A checkpoint captures memory and the whole disk (including /tmp, which
+ * is not a tmpfs) while the source keeps running.
+ */
+export const mosaicSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `mosaic(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without loading the full adapter.
@@ -184,11 +194,13 @@ export function mosaicMetadata(config: MosaicConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: PROVIDER,
     sizes: createInstanceSizeManager(config, mosaicSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...mosaicLifetime, extendable: false }, pause: mosaicPauseCapabilities, commandLimit: mosaicCommandLimit },
+    snapshot: { capabilities: mosaicSnapshotCapabilities },
   };
 }

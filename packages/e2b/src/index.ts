@@ -18,6 +18,7 @@ import {
   sizeTemplateOf,
   type E2BConfig,
   e2bPauseCapabilities,
+  e2bSnapshotCapabilities,
 } from './metadata';
 import { runE2BCommand, startE2BProcess } from './process';
 
@@ -300,8 +301,7 @@ export const e2b = (config: E2BConfig & ProcessRuntimeOptions = {}) => definePro
     },
 
     snapshot: {
-      // A full memory + rootfs snapshot; the source is paused while it is taken, then keeps running.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: e2bSnapshotCapabilities,
       create: async (config: E2BConfig, sandboxId: string, options?: { name?: string }) => {
         try {
           const sandbox = await E2BSandbox.connect(sandboxId, connectionOptions(config));

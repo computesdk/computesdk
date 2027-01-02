@@ -33,6 +33,7 @@ import type {
   LifetimeCapabilities,
   DeclaredLifetime,
   DeclaredCommandLimit,
+  DockerCapabilities,
   CreateVolumeOptions,
   ListVolumesOptions,
   ProcessRuntimeOptions,
@@ -50,6 +51,7 @@ import {
 import { readInstanceEgress, setupInstanceEgress } from './egress.js';
 import { withVolumeSettle } from './utils.js';
 import { ShellFileSystem } from './shell-filesystem';
+import { PowerShellFileSystem } from './powershell-filesystem';
 import { InstanceSizeError, hasInstanceSizeRequest, validateInstanceSizeOptions, type InstanceSizeManager, type InstanceSizeMetadata } from '../sizes';
 import { applyInstanceSizePatch, createInstanceSizeManager, type InstanceSizeResolver } from './sizes.js';
 import { getRegionRequest, resolveRegionRequest, type RegionManager, type RegionPlacement } from '../regions';
@@ -57,6 +59,8 @@ import { resolveLifetimeOptions, validateExtendMs } from '../lifetime';
 import { applyRegionPatch, createRegionManager, type RegionResolver } from './regions.js';
 import { InstanceGpuError, getGpuRequest, type InstanceGpuManager, type InstanceGpuMetadata } from '../gpus';
 import { applyGpuPatch, createInstanceGpuManager, type InstanceGpuResolver } from './gpus.js';
+import { InstanceOsError, getInstanceOs, type InstanceOsManager } from '../os';
+import { applyOsPatch, createOsManager, type InstanceOsResolver } from './os.js';
 import type { SandboxGroupOptions, SandboxGroupView, SandboxPlan } from '../router/types.js';
 
 type DaemonStreamState = {
@@ -331,6 +335,15 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   runCommand: (instance: TInstance, command: string, options?: RunCommandOptions) => Promise<CommandResult>;
 
   /**
+   * The language `runCommand` speaks on this instance. Omitted: `'posix'` (a
+   * POSIX `sh`). A Windows instance whose commands are Windows PowerShell
+   * scripts answers `'powershell'`: its filesystem fallback is then
+   * `PowerShellFileSystem`, and the POSIX-only tiers (the shell process tier
+   * and daemond) refuse before sending it a `sh` script.
+   */
+  shell?: (instance: TInstance) => 'posix' | 'powershell';
+
+  /**
    * Optional native streaming implementation, used instead of the daemond SSE
    * bridge when the caller passes `onStdout`/`onStderr`.
    *
@@ -389,6 +402,32 @@ export interface InstanceMethods<TInstance = any, TConfig = any> {
   /** How long one foreground command can run (`maxMs`, `unbounded`, `unknown`); a declaration only. */
   commandLimit?: DeclaredCommandLimit;
   /**
+   * Set when overlapping `runCommand` calls on one instance run at the same
+   * time: each call is its own exec on the provider, so a second starts while
+   * the first is still running and neither fails for it. Leave unset when the
+   * provider runs one command at a time or rejects an overlapping call, and
+   * until two overlapping commands have been seen to run together: unset tells
+   * callers to run commands one after another. A declaration only, exposed as
+   * `provider.sandbox.concurrentCommands`.
+   */
+  concurrentCommands?: true;
+  /**
+   * Set when create's `image` boots any public OCI image reference
+   * (`node:24-bookworm`, `ghcr.io/org/app:tag`, a digest pin) as the
+   * instance's root filesystem, not only an image or template registered with
+   * the provider first. A declaration only, exposed as
+   * `provider.sandbox.ociImages`.
+   */
+  ociImages?: true;
+  /**
+   * Set when the provider itself supplies a running Docker daemon: a create
+   * with `docker.createOptions` boots an instance whose daemon runs
+   * containers, with nothing to install. A VM that merely allows installing
+   * dockerd declares nothing. A declaration only, exposed as
+   * `provider.sandbox.docker`.
+   */
+  docker?: DockerCapabilities;
+  /**
    * Optional native lifetime extension, exposed as `instance.extendLifetime(ms)`.
    * Moves the instance's current deadline `ms` later (passed to the provider as
    * is); never shortens it, and leaves an instance without a deadline as it is.
@@ -443,7 +482,10 @@ export interface SnapshotMethods<TSnapshot = any, TConfig = any> {
   create: (config: TConfig, instanceId: string, options?: CreateSnapshotOptions) => Promise<TSnapshot>;
   list: (config: TConfig, options?: ListSnapshotsOptions) => Promise<TSnapshot[]>;
   delete: (config: TConfig, snapshotId: string) => Promise<void>;
-  /** What snapshots keep and what the source needs; see {@link SnapshotCapabilities}. */
+  /**
+   * What snapshots keep and what the source needs; see {@link SnapshotCapabilities}.
+   * Declare it only when `create({ snapshotId })` restores one into a new instance.
+   */
   capabilities?: SnapshotCapabilities;
   /** For `readiness: 'eventual'` providers: resolve once the snapshot can be restored. */
   waitUntilReady?: (config: TConfig, snapshotId: string, options?: { timeoutMs?: number }) => Promise<void>;
@@ -472,6 +514,8 @@ export interface ProviderConfig<TInstance = any, TConfig = any, TTemplate = any,
   regions?: RegionResolver<TConfig>;
   /** Pure local GPU declarations and native request resolution. */
   gpus?: InstanceGpuResolver<TConfig>;
+  /** Which operating systems the adapter boots, and the native options that boot each. Omitted: Linux only. */
+  os?: InstanceOsResolver<TConfig>;
   methods: {
     /** Instance lifecycle methods (canonical key). */
     instances?: InstanceMethods<TInstance, TConfig>;
@@ -554,6 +598,16 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
   readonly processRuntime: { streaming: ProcessTier; processes: ProcessTier };
   /** The shell process tier, built on the provider's plain `runCommand`. */
   private readonly shell: ShellProcessRuntime;
+  /** `runCommand` runs Windows PowerShell here (`InstanceMethods.shell`), not a POSIX `sh`. */
+  private get powershell(): boolean {
+    return this.methods.shell?.(this.instance) === 'powershell';
+  }
+  /** The POSIX-only tiers (shell process tier, daemond) can't drive a PowerShell instance. */
+  private requirePosix(what: string): void {
+    if (this.powershell) {
+      throw new Error(`${what} needs a POSIX shell, and ${this.provider} instance ${this.instanceId} runs Windows PowerShell; use runCommand without streaming callbacks or background processes.`);
+    }
+  }
   constructor(
     private instance: TInstance,
     instanceId: string,
@@ -577,6 +631,8 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     // Auto-detect filesystem support
     if (methods.filesystem) {
       this.filesystem = new SupportedFileSystem(instance, methods.filesystem, methods);
+    } else if (this.powershell) {
+      this.filesystem = new PowerShellFileSystem((command, options) => this.methods.runCommand(this.instance, command, options));
     } else {
       this.filesystem = new ShellFileSystem((command, options) => this.methods.runCommand(this.instance, command, options));
     }
@@ -678,6 +734,7 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
         return await this.methods.streamCommand(this.instance, command, options);
       }
 
+      this.requirePosix('Streaming runCommand');
       if (this.runtimeMode !== 'daemond') {
         return await this.shell.runCommand(command, options);
       }
@@ -783,6 +840,7 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
     options: { cwd?: string; env?: Record<string, string>; timeout?: number },
     forwardedOptions: RunCommandOptions
   ): Promise<DaemonStreamState> {
+    this.requirePosix('daemond');
     if (!this.daemonStreamState) {
       const bootstrapPayload: SeedCommandInput = {
         command: 'sh',
@@ -851,11 +909,13 @@ class GeneratedInstance<TInstance = any> implements ProviderInstance<TInstance> 
       const handle = await this.methods.startProcess(this.instance, command, options);
       return handle.runtime ? handle : Object.assign(handle, { runtime: 'native' as const });
     }
+    this.requirePosix('startProcess');
     if (this.runtimeMode === 'daemond') return await this.startDaemondProcess(command, options);
     return await this.shell.startProcess(command, options);
   }
 
   async attachProcess(jobId: string, options: StartProcessOptions = {}): Promise<ProcessHandle> {
+    this.requirePosix('attachProcess');
     return this.shell.attachProcess(jobId, options);
   }
 
@@ -1192,6 +1252,9 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
   readonly pause?: PauseCapabilities;
   readonly lifetime?: LifetimeCapabilities;
   readonly commandLimit?: DeclaredCommandLimit;
+  readonly concurrentCommands?: true;
+  readonly ociImages?: true;
+  readonly docker?: DockerCapabilities;
   readonly plan?: (options?: CreateInstanceOptions) => Promise<SandboxPlan>;
   readonly createGroup?: (options: CreateInstanceOptions & SandboxGroupOptions) => Promise<{ group: SandboxGroupView; instances: ProviderInstance<TInstance>[] }>;
   readonly releaseGroup?: (groupId: string) => Promise<SandboxGroupView>;
@@ -1199,7 +1262,7 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     private config: TConfig,
     private providerName: string,
     private methods: InstanceMethods<TInstance, TConfig>,
-    private providerInstance: Provider & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager; readonly gpus: InstanceGpuManager },
+    private providerInstance: Provider & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager; readonly gpus: InstanceGpuManager; readonly os: InstanceOsManager },
     private runtimeMode: 'shell' | 'daemond' = 'shell'
   ) {
     if (methods.pause && methods.resume) {
@@ -1222,6 +1285,9 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     if (methods.lifetime || methods.extendLifetime) {
       this.lifetime = { ...(methods.lifetime as Omit<LifetimeCapabilities, 'extendable'> | undefined), extendable: !!methods.extendLifetime };
     }
+    if (methods.concurrentCommands) this.concurrentCommands = true;
+    if (methods.ociImages) this.ociImages = true;
+    if (methods.docker) this.docker = methods.docker;
     const plan = methods.plan;
     if (plan) {
       this.plan = async (options?: CreateInstanceOptions) => {
@@ -1263,10 +1329,21 @@ class GeneratedInstanceManager<TInstance, TConfig> implements ProviderInstanceMa
     regionPlacement?: RegionPlacement;
   } {
     const standardRequest = hasInstanceSizeRequest(options);
-    if (standardRequest) validateInstanceSizeOptions(options!);
+    if (standardRequest) {
+      const profile = validateInstanceSizeOptions(options!);
+      // Either spelling (`large` or `lg`): resolvers and adapters only see the size class.
+      if (options!.sizeClass !== profile.sizeClass) options = { ...options!, sizeClass: profile.sizeClass };
+    }
     const gpuRequest = getGpuRequest(options);
     throwIfAborted(options?.signal);
     options = resolveLifetimeOptions(this.providerName, this.lifetime, options);
+    // OS first: its native options (Tuist's `platform: 'darwin'`) decide which shapes the size resolver offers.
+    if (options?.os !== undefined && !this.providerInstance.os.routed) {
+      const resolution = this.providerInstance.os.resolve(getInstanceOs(options.os));
+      if (resolution.status !== 'supported') throw new InstanceOsError('unsupported', resolution.reason, resolution);
+      const { os: _os, ...nativeRequest } = options;
+      options = applyOsPatch(nativeRequest, resolution.nativeOptions);
+    }
     const rawSizeClass = options?.sizeClass;
     let sizing: InstanceSizeMetadata | undefined;
     if (standardRequest && options) {
@@ -1496,6 +1573,7 @@ class GeneratedProvider<TInstance, TConfig, TTemplate, TSnapshot, TVolume extend
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly gpus: InstanceGpuManager;
+  readonly os: InstanceOsManager;
   readonly instances: ProviderInstanceManager<TInstance>;
   /** @deprecated Use `instances`. Always the same manager object. */
   readonly sandbox: ProviderInstanceManager<TInstance>;
@@ -1512,6 +1590,8 @@ class GeneratedProvider<TInstance, TConfig, TTemplate, TSnapshot, TVolume extend
     Object.defineProperty(this, 'regions', { writable: false, configurable: false });
     this.gpus = createInstanceGpuManager(config, providerConfig.gpus);
     Object.defineProperty(this, 'gpus', { writable: false, configurable: false });
+    this.os = createOsManager(config, providerConfig.os);
+    Object.defineProperty(this, 'os', { writable: false, configurable: false });
 
     const instanceMethods = providerConfig.methods.instances ?? providerConfig.methods.sandbox;
     if (!instanceMethods) {
@@ -1568,7 +1648,7 @@ function splitProcessRuntime<TConfig>(rawConfig: TConfig & ProcessRuntimeOptions
  */
 export function defineProvider<TInstance, TConfig = any, TTemplate = any, TSnapshot = any, TVolume extends Volume = Volume>(
   providerConfig: ProviderConfig<TInstance, TConfig, TTemplate, TSnapshot, TVolume>
-): (config: TConfig & ProcessRuntimeOptions) => Provider<TInstance, TTemplate, TSnapshot, TVolume> & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager; readonly gpus: InstanceGpuManager } {
+): (config: TConfig & ProcessRuntimeOptions) => Provider<TInstance, TTemplate, TSnapshot, TVolume> & { readonly sizes: InstanceSizeManager; readonly regions: RegionManager; readonly gpus: InstanceGpuManager; readonly os: InstanceOsManager } {
   return (config: TConfig & ProcessRuntimeOptions) => {
     return new GeneratedProvider(config, providerConfig);
   };

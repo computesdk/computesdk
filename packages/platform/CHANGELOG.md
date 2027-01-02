@@ -1,5 +1,79 @@
 # @computesdk/platform
 
+## 0.2.40
+
+### Patch Changes
+
+- d2562b8: Exact sizes on the hosted platform. `sizeMatch: 'exact'` (or `defaults.sizeMatch`) on a `platform()` create or plan places only on providers whose box is exactly the size's vCPU and memory, where a size is otherwise a minimum; `PlatformSizeMatch` is exported. The CLI adds `--size-exact` to `new`, `sandboxes create`, `run`, `route`/`quote`, group creates and `tasks start`, its help lists each size's exact shape, and `route` prints the platform's size note when a minimum pick boots a bigger shape.
+- Updated dependencies [d2562b8]
+  - computesdk@4.2.11
+
+## 0.2.39
+
+### Patch Changes
+
+- Updated dependencies [11fef54]
+- Updated dependencies [37831bf]
+  - computesdk@4.2.10
+
+## 0.2.38
+
+### Patch Changes
+
+- Updated dependencies [24ff1e6]
+  - computesdk@4.2.9
+
+## 0.2.37
+
+### Patch Changes
+
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+  - computesdk@4.2.8
+
+## 0.2.36
+
+### Patch Changes
+
+- Updated dependencies [b78ab4f]
+  - computesdk@4.2.7
+
+## 0.2.35
+
+### Patch Changes
+
+- Updated dependencies [93b483c]
+  - computesdk@4.2.6
+
+## 0.2.34
+
+### Patch Changes
+
+- Updated dependencies [2986d38]
+  - computesdk@4.2.5
+
+## 0.2.33
+
+### Patch Changes
+
+- Updated dependencies [ebfa1a0]
+  - computesdk@4.2.4
+
+## 0.2.32
+
+### Patch Changes
+
+- Updated dependencies [67caf06]
+  - computesdk@4.2.3
+
+## 0.2.31
+
+### Patch Changes
+
+- Updated dependencies [93c4a41]
+  - computesdk@4.2.2
+
 ## 0.2.30
 
 ### Patch Changes

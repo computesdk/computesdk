@@ -9,7 +9,7 @@ import type { CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, Run
 import { InvalidError, ModalClient, NotFoundError, SandboxFilesystemNotFoundError, TimeoutError as ModalTimeoutError } from 'modal';
 import type { Sandbox, App, Image, SandboxCreateParams } from 'modal';
 import { createHash } from 'node:crypto';
-import { modalCommandLimit, modalGpus, modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime } from './metadata';
+import { modalCommandLimit, modalGpus, modalLifetime, modalMetadata, modalRegions, modalSizes, resolveSandboxRuntime, modalSnapshotCapabilities, modalOciImages } from './metadata';
 import type { ModalConfig } from './metadata';
 
 export { modalMetadata };
@@ -194,6 +194,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
       lifetime: modalLifetime,
       // See metadata.ts: exec streams over gRPC; Modal states no exec limit of its own.
       commandLimit: modalCommandLimit,
+      ociImages: modalOciImages,
       create: async (config: ModalInternalConfig, options?: CreateInstanceOptions) => {
         try {
           const client = config._client;
@@ -467,10 +468,7 @@ const _modal = defineProvider<ModalSandbox, ModalInternalConfig>({
           throw new Error(`Failed to delete Modal snapshot: ${error instanceof Error ? error.message : String(error)}`);
         }
       },
-      // `snapshotFilesystem` images the whole container rootfs (incl. /tmp and
-      // $HOME, not mounted volumes); processes don't carry over and the source
-      // keeps running.
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false },
+      capabilities: modalSnapshotCapabilities,
     },
 
     volume: {

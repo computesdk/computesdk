@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionClass, RegionManager, RegionResolver, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionClass, RegionManager, RegionResolver, PauseCapabilities, SnapshotCapabilities } from '@computesdk/provider';
 
 // Persistent sandbox limits: vcpu_count 1-32, mem_size_mib 256-65536 (integers).
 export const ARCHIL_MAX_VCPUS = 32;
@@ -156,6 +156,34 @@ export function archilLifetimeFor(config: ArchilConfig = {}): { readonly maxMs: 
 export const archilCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A fork copies the VM's memory and whole disk, so restores keep the
+ * rootfs (including /tmp) and running processes; the source keeps running.
+ */
+export const archilSnapshotCapabilities: SnapshotCapabilities = {
+  scope: 'rootfs',
+  memory: true,
+  destroysSource: false,
+  createOptions: { ephemeral: false },
+};
+
+/**
+ * Overlapping `runCommand` calls run side by side (`provider.sandbox.concurrentCommands`):
+ * each is its own process on the VM (a disk-mode command is its own exec request), and
+ * calls share no session.
+ */
+export const archilConcurrentCommands = true;
+
+/**
+ * create's `image` boots any public OCI image (`provider.sandbox.ociImages`): it becomes
+ * the persistent VM's `baseImage`, a real image ref (`ubuntu`, `node:24-bookworm`,
+ * `ghcr.io/…`, a digest pin), not a registered artifact.
+ */
+export const archilOciImages = true;
+
+/**
  * The provider's declarations for a config, matching `archil(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without `disk`.
@@ -164,12 +192,14 @@ export function archilMetadata(config: ArchilConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities; readonly concurrentCommands?: true; readonly ociImages?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'archil',
     sizes: createInstanceSizeManager(config, archilSizes),
     regions: createRegionManager(config, archilRegions),
-    sandbox: { lifetime: { ...archilLifetimeFor(config), extendable: false }, commandLimit: archilCommandLimit, pause: archilPauseCapabilities },
+    sandbox: { lifetime: { ...archilLifetimeFor(config), extendable: false }, commandLimit: archilCommandLimit, pause: archilPauseCapabilities, concurrentCommands: archilConcurrentCommands, ociImages: archilOciImages },
+    snapshot: { capabilities: archilSnapshotCapabilities },
   };
 }

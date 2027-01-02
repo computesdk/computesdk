@@ -15,6 +15,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 /**
@@ -74,6 +75,14 @@ export const upstashLifetime = { unbounded: true } as const;
 export const upstashCommandLimit: DeclaredCommandLimit = { maxMs: 300_000 };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Restores keep the root filesystem, except tmpfs mounts (/var/tmp, /var/cache, /var/log, /root, /run, /dev/shm).
+ */
+export const upstashSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `upstash(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -83,11 +92,13 @@ export function upstashMetadata(config: UpstashConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'upstash',
     sizes: createInstanceSizeManager(config, upstashSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...upstashLifetime, extendable: false }, commandLimit: upstashCommandLimit, pause: upstashPauseCapabilities },
+    snapshot: { capabilities: upstashSnapshotCapabilities },
   };
 }

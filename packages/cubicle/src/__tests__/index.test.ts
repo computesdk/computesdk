@@ -307,6 +307,7 @@ describe('cubicle metadata and declarations', () => {
       memory: true,
       destroysSource: false,
     })
+    expect(meta.snapshot?.capabilities).toEqual(provider.snapshot?.capabilities)
   })
 
   it('maps md/lg/xl/2xl sizeClass to small/default/large/xlarge and rejects unsupported sizes', () => {

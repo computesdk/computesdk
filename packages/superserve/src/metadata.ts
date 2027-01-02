@@ -15,6 +15,7 @@ import type {
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface SuperserveConfig {
@@ -131,6 +132,15 @@ export const superserveLifetime = { unbounded: true } as const;
 export const superserveCommandLimit: DeclaredCommandLimit = { maxMs: 300_000, defaultMs: 30_000 };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * Snapshots hold memory and disk: restores keep the whole filesystem,
+ * tmpfs /tmp included, and running processes. The source keeps running.
+ */
+export const superserveSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `superserve(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
@@ -140,11 +150,13 @@ export function superserveMetadata(config: SuperserveConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'superserve',
     sizes: createInstanceSizeManager(config, superserveSizes),
     regions: createRegionManager(config, superserveRegions),
     sandbox: { lifetime: { ...superserveLifetime, extendable: false }, commandLimit: superserveCommandLimit, pause: superservePauseCapabilities },
+    snapshot: { capabilities: superserveSnapshotCapabilities },
   };
 }

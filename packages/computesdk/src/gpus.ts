@@ -9,7 +9,7 @@
  * vendor API.
  */
 
-import { INSTANCE_SIZE_PROFILES, type InstanceSizeClass } from './sizes';
+import { canonicalInstanceSizeClass, INSTANCE_SIZE_PROFILES, type InstanceSizeInput } from './sizes';
 
 export type GpuVendor = 'nvidia' | 'amd';
 
@@ -47,8 +47,12 @@ export const GPU_MODEL_NAMES = Object.freeze(Object.keys(GPU_MODELS) as GpuModel
 /**
  * GPU sizes: the least GPU memory (GB) each GPU must have. A model covers a
  * size when its memory is at least the floor, the way a CPU size's RAM is a floor.
+ * There is one size for every memory amount in `GPU_MODELS`, so every model is
+ * the first pick of some size; a new model with a new amount needs a new size.
  */
-export const GPU_SIZE_CLASSES = Object.freeze(['gpu-16', 'gpu-24', 'gpu-48', 'gpu-80', 'gpu-141', 'gpu-180'] as const);
+export const GPU_SIZE_CLASSES = Object.freeze([
+  'gpu-16', 'gpu-24', 'gpu-32', 'gpu-40', 'gpu-48', 'gpu-80', 'gpu-96', 'gpu-141', 'gpu-180', 'gpu-192', 'gpu-288',
+] as const);
 
 export type GpuSizeClass = (typeof GPU_SIZE_CLASSES)[number];
 
@@ -271,10 +275,11 @@ function describeRequest(request: NormalizedGpuRequest): string {
 }
 
 /** Whether the offering's host can carry the standard size the create asks for. */
-function hostFits(host: InstanceGpuHost, count: number, sizeClass: InstanceSizeClass | undefined): string | null {
+function hostFits(host: InstanceGpuHost, count: number, spelled: InstanceSizeInput | undefined): string | null {
+  // Either spelling (`2xlarge` or `2xl`) is the same size.
+  const sizeClass = canonicalInstanceSizeClass(spelled);
   if (sizeClass === undefined) return null;
   const profile = INSTANCE_SIZE_PROFILES[sizeClass];
-  if (!profile) return null;
   if (host.kind === 'unknown') return `the host CPU/RAM for this GPU isn't declared, so sizeClass ${sizeClass} can't be promised`;
   if (host.kind === 'fixed') {
     if (host.vcpusPerGpu * count < profile.vcpus || host.memoryMiBPerGpu * count < profile.memoryMiB) {
@@ -298,7 +303,7 @@ function hostFits(host: InstanceGpuHost, count: number, sizeClass: InstanceSizeC
 export function matchGpuOfferings(
   request: NormalizedGpuRequest,
   offerings: readonly InstanceGpuOffering[],
-  sizeClass?: InstanceSizeClass,
+  sizeClass?: InstanceSizeInput,
 ): { readonly matches: readonly InstanceGpuOffering[]; readonly reason?: string } {
   const wanted = (offering: InstanceGpuOffering) => request.models !== null
     ? request.models.includes(offering.model)

@@ -6,20 +6,24 @@
  * route. Keep SDK imports out of this file.
  */
 
-import { createInstanceGpuManager, createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
+import { createInstanceGpuManager, createInstanceSizeManager, createOsManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
 import type {
   DeclaredCommandLimit,
   GpuModel,
   InstanceGpuManager,
   InstanceGpuOffering,
   InstanceGpuResolver,
+  InstanceOsManager,
+  InstanceOsResolver,
   InstanceSizeClass,
   InstanceSizeManager,
   InstanceSizeResolver,
+  InstanceSizeSupport,
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 /**
@@ -105,8 +109,58 @@ export const daytonaRegions: RegionResolver<DaytonaConfig> = {
   nativeOptions: region => ({ region }),
 };
 
+/**
+ * Daytona boots Macs only through `createMacos` (`POST /sandboxes/macos`); this
+ * native marker (Daytona's own name for the sandbox class) sends a create there.
+ */
+export const DAYTONA_MACOS_CLASS = 'macos';
+
+/** The macOS image a Mac create boots unless it names a captured one (https://www.daytona.com/docs/images.md). */
+export const DAYTONA_MACOS_IMAGE = 'base-macos';
+
+/**
+ * Mac sizes, in Mac CPU cores and MiB ("a macOS core is one Mac CPU"). A sandbox
+ * needs at least 4 cores and 4 GiB, and the largest Mac model has 18 cores
+ * (https://www.daytona.com/docs/macos-sandboxes/mac-models.md), so lg, xl and 2xl
+ * fit and nothing else does. Disk is left to the model's default, which is at
+ * least the 80 GiB minimum; a reservation too small for a size refuses the create.
+ */
+const DAYTONA_MAC_MIN_CORES = 4;
+const DAYTONA_MAC_MAX_CORES = 18;
+
+/** Daytona boots Linux and, through `createMacos`, macOS on Macs the organization reserves. */
+export const daytonaOs: InstanceOsResolver<DaytonaConfig> = {
+  supported: () => ['linux', 'macos'],
+  nativeOptions: (os) => (os === 'macos' ? { sandboxClass: DAYTONA_MACOS_CLASS } : {}),
+};
+
+/** Whether a create (or a metadata caller's `os`) asks for a Mac. */
+export function isDaytonaMacRequest(options?: { os?: unknown; sandboxClass?: unknown }): boolean {
+  return options?.os === 'macos' || options?.sandboxClass === DAYTONA_MACOS_CLASS;
+}
+
+function daytonaMacSize(profile: Parameters<InstanceSizeResolver<DaytonaConfig>>[1]): InstanceSizeSupport {
+  if (profile.vcpus < DAYTONA_MAC_MIN_CORES || profile.vcpus > DAYTONA_MAC_MAX_CORES) {
+    return {
+      status: 'unsupported',
+      reason: `Daytona macOS sandboxes take ${DAYTONA_MAC_MIN_CORES} to ${DAYTONA_MAC_MAX_CORES} Mac cores, so ${profile.sizeClass} (${profile.vcpus} vCPU) doesn't fit.`,
+    };
+  }
+  return {
+    status: 'supported',
+    nativeOptions: { sandboxClass: DAYTONA_MACOS_CLASS, resources: { cpu: profile.vcpus, memoryMib: profile.memoryMiB } },
+    resolved: { vcpus: profile.vcpus, memoryMiB: profile.memoryMiB },
+  };
+}
+
 export const daytonaSizes: InstanceSizeResolver<DaytonaConfig> = (config, profile, options) => {
   const native = options as Record<string, unknown> | undefined;
+  if (isDaytonaMacRequest(native)) {
+    if (native?.resources !== undefined) {
+      throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Daytona macOS resources');
+    }
+    return daytonaMacSize(profile);
+  }
   if (native?.disk !== undefined || native?.gpu !== undefined) {
     throw new InstanceSizeError('conflict', 'cannot combine sizeClass with native Daytona disk/gpu resources');
   }
@@ -153,6 +207,19 @@ export const daytonaCommandLimit: DeclaredCommandLimit = { unbounded: true };
 export const daytonaPauseCapabilities: PauseCapabilities = { memory: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one. v2 snapshots capture memory and disk of a
+ * running sandbox.
+ */
+export const daytonaSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
+
+/**
+ * create's `image` boots any public OCI image (`provider.sandbox.ociImages`): a registry
+ * ref (`debian:12.9`, `ghcr.io/…`) boots through an `ImageBuilder.fromRegistry` build.
+ */
+export const daytonaOciImages = true;
+
+/**
  * The provider's declarations for a config, matching `daytona(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
@@ -161,13 +228,17 @@ export function daytonaMetadata(config: DaytonaConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly os: InstanceOsManager;
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly ociImages?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'daytona',
     sizes: createInstanceSizeManager(config, daytonaSizes),
     regions: createRegionManager(config, daytonaRegions),
-    sandbox: { lifetime: { ...daytonaLifetimeFor(config), extendable: true }, pause: daytonaPauseCapabilities, commandLimit: daytonaCommandLimit },
+    os: createOsManager(config, daytonaOs),
+    sandbox: { lifetime: { ...daytonaLifetimeFor(config), extendable: true }, pause: daytonaPauseCapabilities, commandLimit: daytonaCommandLimit, ociImages: daytonaOciImages },
+    snapshot: { capabilities: daytonaSnapshotCapabilities },
   };
 }
 
@@ -210,12 +281,18 @@ const DAYTONA_V0_GPU_TYPES: Readonly<Partial<Record<GpuModel, string>>> = {
  * free, and need Tier 2 or higher (an account limit, left to Daytona's error).
  * `resources` applies only to image-based creates, so a snapshot or template
  * can't take a GPU request, and a create with no image boots `sizeImage`.
+ * Daytona runs GPU sandboxes only as ephemeral: its API answers 400 "GPU
+ * sandboxes must be ephemeral; set autoDeleteInterval to 0" otherwise, so every
+ * GPU create sends `autoDeleteInterval: 0` and the sandbox is deleted when it stops.
  */
 export const daytonaV0Gpus: InstanceGpuResolver<DaytonaV0Config> = {
   support: (_config, options) => {
     const native = options as Record<string, unknown> | undefined;
     if (options?.templateId !== undefined || options?.snapshotId !== undefined || native?.snapshot !== undefined) {
       return { offerings: [], reason: 'A Daytona snapshot fixes its resources; drop templateId/snapshotId/snapshot to boot a GPU from an image.' };
+    }
+    if (native?.ephemeral === false) {
+      return { offerings: [], reason: 'Daytona runs GPU sandboxes only as ephemeral (deleted when they stop); drop ephemeral: false.' };
     }
     const host = { kind: 'independent', maxVcpusPerGpu: 16, maxMemoryMiBPerGpu: 192 * 1024 } as const;
     return {
@@ -228,6 +305,9 @@ export const daytonaV0Gpus: InstanceGpuResolver<DaytonaV0Config> = {
   nativeOptions: (offering, count, config, options) => ({
     ...((options as Record<string, unknown> | undefined)?.image === undefined && { image: config.sizeImage ?? 'node:22' }),
     resources: { gpu: count, gpuType: DAYTONA_V0_GPU_TYPES[offering.model]! },
+    // Daytona refuses a GPU sandbox that isn't ephemeral (400 "GPU sandboxes must be
+    // ephemeral; set autoDeleteInterval to 0"). A caller's non-zero interval conflicts.
+    autoDeleteInterval: 0,
     ...(offering.preemptible === true && { spot: true }),
   }),
 };
@@ -280,6 +360,23 @@ export const daytonaV0CommandLimit: DeclaredCommandLimit = { maxMs: 86_400_000, 
 export const daytonaV0PauseCapabilities: PauseCapabilities = { memory: false };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * v0 `sandbox.createSnapshot()` captures the runtime filesystem, not memory,
+ * and `create({ snapshotId })` boots it through `createParams.snapshot`; the
+ * live conformance suite round-tripped it, 2026-12-07.
+ */
+export const daytonaV0SnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false };
+
+/**
+ * create's `image` boots any public OCI image (`provider.sandbox.ociImages`): v0
+ * `createParams.image` takes a Docker ref, built into a v0 snapshot on first use
+ * (`node:22` booted live with the requested resources, 2026-12-07).
+ */
+export const daytonaV0OciImages = true;
+
+/**
  * The provider's declarations for a config, matching `daytonaV0(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
@@ -289,13 +386,15 @@ export function daytonaV0Metadata(config: DaytonaV0Config = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly gpus: InstanceGpuManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly ociImages?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'daytona-v0',
     sizes: createInstanceSizeManager(config, daytonaV0Sizes),
     regions: createRegionManager(config, daytonaV0Regions),
     gpus: createInstanceGpuManager(config, daytonaV0Gpus),
-    sandbox: { lifetime: { ...daytonaV0Lifetime, extendable: true }, pause: daytonaV0PauseCapabilities, commandLimit: daytonaV0CommandLimit },
+    sandbox: { lifetime: { ...daytonaV0Lifetime, extendable: true }, pause: daytonaV0PauseCapabilities, commandLimit: daytonaV0CommandLimit, ociImages: daytonaV0OciImages },
+    snapshot: { capabilities: daytonaV0SnapshotCapabilities },
   };
 }

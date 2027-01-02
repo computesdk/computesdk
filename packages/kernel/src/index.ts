@@ -65,6 +65,13 @@ function createClient(config: KernelConfig): Kernel {
 const KEEP_ALIVE_TIMEOUT_SECONDS = 3600;
 
 /**
+ * Standby delay used for `keepAlive: true`. By default Kernel puts a browser in
+ * standby shortly after the last client disconnects, and the next connection
+ * waits for it to wake. 300 s is the longest delay the API accepts.
+ */
+const KEEP_ALIVE_STANDBY_SECONDS = 300;
+
+/**
  * Map ComputeSDK session options to Kernel create browser params.
  */
 function mapSessionOptions(options?: CreateBrowserSessionOptions) {
@@ -78,6 +85,7 @@ function mapSessionOptions(options?: CreateBrowserSessionOptions) {
   } else if (options.keepAlive === true) {
     params.timeout_seconds = KEEP_ALIVE_TIMEOUT_SECONDS;
   }
+  if (options.keepAlive === true) params.standby_idle_timeout_seconds = KEEP_ALIVE_STANDBY_SECONDS;
 
   // Viewport
   if (options.viewport) {

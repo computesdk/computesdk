@@ -83,6 +83,7 @@ export {
 } from './shell-process';
 export type { CommandRunner, ShellProcessHandle, ShellProcessOptions, ShellJobRead, ShellLogRecord } from './shell-process';
 export { ShellFileSystem } from './shell-filesystem';
+export { PowerShellFileSystem, powershellScript, psEncodedCommand, psQuote } from 'computesdk';
 export { SHELL_TIER_TOOLS } from './shell-scripts';
 
 // Export all types
@@ -97,4 +98,6 @@ export { createRegionManager, applyRegionPatch, RegionError, REGION_CLASSES, US_
 export { createInstanceGpuManager, applyGpuPatch, GPU_MODELS, GPU_MODEL_NAMES, GPU_SIZE_CLASSES, GPU_COUNTS, InstanceGpuError, isGpuModel, isGpuSizeClass, gpuSizeMemoryGB, gpuModelCovers, largestGpuSizeCovered, normalizeGpuRequest, getGpuRequest, matchGpuOfferings, isInstanceGpuManager, assertGpuSupported } from 'computesdk';
 export type { InstanceGpuResolver, InstanceGpuSupport, GpuVendor, GpuModelInfo, GpuModel, GpuSizeClass, GpuCount, GpuRequest, NormalizedGpuRequest, InstanceGpuHost, InstanceGpuOffering, InstanceGpuStatus, InstanceGpuErrorCode, InstanceGpuResolution, InstanceGpuMetadata, InstanceGpuManager } from 'computesdk';
 export type { RegionResolver, RegionClass, RegionMode, RegionPlacementKind, RegionSupport, RegionPlacement, RegionResolution, RegionManager, RegionErrorCode } from 'computesdk';
+export { createOsManager, applyOsPatch, INSTANCE_OS, InstanceOsError, isInstanceOs, isInstanceOsManager } from 'computesdk';
+export type { InstanceOsResolver, InstanceOs, InstanceOsErrorCode, InstanceOsManager, InstanceOsResolution } from 'computesdk';
 export type { InstanceSizeClass, InstanceSizeProfile, InstanceSizeResources, InstanceSizeManager, InstanceSizeResolution, InstanceSizeMetadata, InstanceSizeStatus, InstanceSizeErrorCode, InstanceSizeNativeOptions, InstanceSizeNativeValue } from 'computesdk';

@@ -11,6 +11,7 @@ import { assertInstanceSizeSupported, hasInstanceSizeRequest, validateInstanceSi
 import { assertRegionSupported, getRegionRequest, isRegionManager } from './regions';
 import { assertGpuSupported, getGpuRequest } from './gpus';
 import { InstanceLifetimeError, resolveLifetimeOptions } from './lifetime';
+import { InstanceOsError, assertOsSupported, isInstanceOsManager } from './os';
 
 import type {
   Instance as InstanceInterface,
@@ -86,6 +87,8 @@ interface ProviderSnapshotManager {
   create(instanceId: string, options?: { name?: string; metadata?: Record<string, any> }): Promise<{ id: string; provider: string; createdAt: Date | string; metadata?: Record<string, any> }>;
   list(): Promise<Array<{ id: string; provider: string; createdAt: Date | string; metadata?: Record<string, any> }>>;
   delete(snapshotId: string): Promise<void>;
+  /** Present when `create` can return before the snapshot can be restored (`readiness: 'eventual'`). */
+  waitUntilReady?(snapshotId: string, options?: { timeoutMs?: number }): Promise<void>;
 }
 
 interface ProviderVolumeManager {
@@ -99,6 +102,8 @@ export interface DirectProvider {
   /** Legacy providers may use this name for unrelated data; guarded before standard-size use. */
   readonly sizes?: unknown;
   readonly regions?: unknown;
+  /** The OS contract; a provider without one boots Linux. */
+  readonly os?: unknown;
   readonly name?: string;
   /** Instance lifecycle manager (canonical). */
   readonly instances?: ProviderInstanceManager;
@@ -324,14 +329,20 @@ class ComputeManager {
     for (const [index, provider] of candidates.entries()) {
       try {
         const manager = getInstanceManager(provider)!;
+        // Before size: a provider that cannot boot the OS is skipped whatever size was asked for.
+        assertOsSupported(provider, providerOptions);
         const lifetimeOptions = resolveLifetimeOptions(getProviderLabel(provider, index), manager.lifetime, providerOptions)!;
         assertInstanceSizeSupported(provider, lifetimeOptions);
         assertGpuSupported(provider, lifetimeOptions);
         assertRegionSupported(provider, providerOptions);
         // A preference is dropped for providers with no region contract rather than leaked as a native option.
-        const createOptions = regionRequest && !isRegionManager(provider.regions)
+        const regionOptions = regionRequest && !isRegionManager(provider.regions)
           ? (({ regionClass: _regionClass, regionMode: _regionMode, ...rest }) => rest)(lifetimeOptions)
           : lifetimeOptions;
+        // A provider with no OS contract boots Linux, which `assertOsSupported` checked; `os` is not its option.
+        const createOptions = regionOptions.os !== undefined && !isInstanceOsManager(provider.os)
+          ? (({ os: _os, ...rest }) => rest)(regionOptions)
+          : regionOptions;
         const instance = await manager.create(createOptions);
         if (
           providerOptions?.egress &&
@@ -366,8 +377,11 @@ class ComputeManager {
         providerErrors.push(error);
         errors.push(`${getProviderLabel(provider, index)}: ${getProviderErrorDetail(error)}`);
         if (error instanceof InstanceLifetimeError && error.code === 'invalid') throw error;
+        if (error instanceof InstanceOsError && error.code !== 'unsupported') throw error;
         const lifetimeMismatch = error instanceof InstanceLifetimeError && canSelectAnotherProvider;
-        if (!canFallback && !lifetimeMismatch) throw error;
+        // Refused before create, so nothing was made: another provider may boot the OS.
+        const osMismatch = error instanceof InstanceOsError && canSelectAnotherProvider;
+        if (!canFallback && !lifetimeMismatch && !osMismatch) throw error;
       }
     }
 
@@ -413,6 +427,7 @@ class ComputeManager {
         throw new Error(`${subject} plan(); dry-run creates go through the ComputeSDK platform router.`);
       }
       assertInstanceSizeSupported(provider, providerOptions);
+      assertOsSupported(provider, providerOptions);
       assertGpuSupported(provider, providerOptions);
       assertRegionSupported(provider, providerOptions);
       return manager.plan(providerOptions);
@@ -439,6 +454,7 @@ class ComputeManager {
         throw new Error(`${subject} createMany(); sandbox groups go through the ComputeSDK platform router.`);
       }
       assertInstanceSizeSupported(provider, providerOptions);
+      assertOsSupported(provider, providerOptions);
       assertGpuSupported(provider, providerOptions);
       assertRegionSupported(provider, providerOptions);
       const { group, instances } = await manager.createGroup(providerOptions as CreateInstanceGroupOptions);
@@ -566,6 +582,27 @@ class ComputeManager {
       }
 
       return snapshots;
+    },
+
+    /**
+     * Resolves once `snapshotId` can be restored with `create({ snapshotId })`.
+     * Resolves at once on a provider whose snapshots are ready when `create`
+     * returns (it has no `snapshot.waitUntilReady`). The snapshot must have
+     * been created or listed through this instance, unless only one provider
+     * has snapshots. Throws when no configured provider has snapshots.
+     */
+    waitUntilReady: async (snapshotId: string, options?: { timeoutMs?: number }): Promise<void> => {
+      const candidates = this.getSnapshotDeleteCandidates(snapshotId);
+      if (candidates.length === 0) {
+        throw new Error(`No configured provider supports snapshots, so snapshot "${snapshotId}" cannot be waited on.`);
+      }
+      if (candidates.length > 1) {
+        throw new Error(
+          `Snapshot "${snapshotId}" was not created or listed through this compute instance, so its provider is unknown; ` +
+          'list snapshots first, or wait through that provider\'s snapshot.waitUntilReady.'
+        );
+      }
+      await candidates[0].snapshot?.waitUntilReady?.(snapshotId, options);
     },
 
     delete: async (snapshotId: string): Promise<void> => {

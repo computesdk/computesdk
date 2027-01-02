@@ -1,5 +1,80 @@
 # computesdk
 
+## 4.2.11
+
+### Patch Changes
+
+- d2562b8: Exact sizes on the hosted platform. `sizeMatch: 'exact'` (or `defaults.sizeMatch`) on a `platform()` create or plan places only on providers whose box is exactly the size's vCPU and memory, where a size is otherwise a minimum; `PlatformSizeMatch` is exported. The CLI adds `--size-exact` to `new`, `sandboxes create`, `run`, `route`/`quote`, group creates and `tasks start`, its help lists each size's exact shape, and `route` prints the platform's size note when a minimum pick boots a bigger shape.
+
+## 4.2.10
+
+### Patch Changes
+
+- 11fef54: A platform sandbox's `os` (`linux` or `macos`) is on `SandboxSummary` and `SandboxDetail`, as the platform now reports it on every sandbox; it is absent from older servers. On the CLI, `compute sandboxes options --os macos` lists only providers that boot macOS, with Mac sizes at Mac prices (`--os linux`, or none, lists Linux), size columns run smallest first including `2xlarge` and `3xlarge`, and `sandboxes get` and `list` say `macOS` on a Mac.
+- 37831bf: Windows sandboxes: `os: 'windows'` is a standard OS. AWS EC2 boots it from a Windows Server AMI and runs commands through SSM `AWS-RunPowerShellScript`; Namespace boots bare Windows Server machines on amd64 (`shape.os: "windows"`). Windows instances run PowerShell, with a PowerShell filesystem fallback (`PowerShellFileSystem`) and the new `InstanceMethods.shell` hook. The CLI takes `--os windows`.
+
+## 4.2.9
+
+### Patch Changes
+
+- 24ff1e6: Sizes take either spelling everywhere, in any case: a size class (`lg`) and its platform name (`large`) are the same size.
+
+  - `sizeClass: 'large'` is `sizeClass: 'lg'`, and adapters and size resolvers still only see `lg`. New exports: `INSTANCE_SIZE_NAMES` and `canonicalInstanceSizeClass`.
+  - The hosted `platform()` provider takes `size: 'lg'` as well as `size: 'large'`, and gains the missing `xsmall`. It now also takes `sizeClass`, sent as the platform `size`.
+  - The CLI's `--size` (create, route, move, resize) and `--cap` take either spelling and send the platform name. Their help lists both spellings and says that a Mac with no size gets each provider's smallest Mac, not `medium`.
+
+## 4.2.8
+
+### Patch Changes
+
+- 2244ef3: Add `compute.snapshot.waitUntilReady(snapshotId, { timeoutMs })`, which waits through the provider that created the snapshot until `create({ snapshotId })` can restore it. It resolves at once on providers whose snapshots are ready when `snapshot.create` returns, and throws when no configured provider has snapshots.
+- 2244ef3: Add three instance declarations to `defineProvider`, exposed on `provider.sandbox`: `concurrentCommands: true` (overlapping `runCommand` calls run at the same time), `ociImages: true` (create's `image` boots any public OCI image) and `docker` (`DockerCapabilities`: the create options that boot an instance with a running Docker daemon). Declaring none means the provider lacks it. The conformance suite checks each declared one live: two overlapping commands start together, `alpine:3.20` boots through `image`, and the declared Docker create runs a container.
+- 2244ef3: Declare snapshot capabilities in each adapter's `./metadata` entry (`snapshot.capabilities`, the same object `provider.snapshot.capabilities` returns), so routers can tell which providers snapshot and restore without loading a vendor SDK. Declared capabilities now state both halves: `snapshot.create` captures a running instance and `create({ snapshotId })` boots a new one from it. Boat, Lightning, OpenComputer and Runloop declare the snapshots they already took and restored; Heaven declares none for the Sandboxes API (`hprj_` keys), which has no snapshot manager.
+
+## 4.2.7
+
+### Patch Changes
+
+- b78ab4f: Commands run through the ComputeSDK gateway now report whose time the request spent, as `result.timing`: `{ totalMs, gatewayMs, providerMs, runtimeMs, provider, gateway }`, in whole milliseconds. `gatewayMs` is the gateway's own work, including calls it adds at the provider (`gateway.reconnect`, `gateway.readiness`, …). `providerMs` is the provider doing what was asked (`provider.exec`, `provider.create`, …). `runtimeMs` is a command run through ComputeSDK's in-sandbox Runtime, whose tunnel and run can't be split yet. The three add up to `totalMs`, the platform's own time; your network to it comes on top.
+
+  The SDK reads it from the platform's `Server-Timing` header, or from a streamed command's last event. A failed request carries it as `error.timing`. To see creates, pauses and resumes too, pass `platform({ onTiming })`: it's called with `{ method, path, status, timing }` for each timed request, including each attempt the SDK retries. Errors it throws are ignored.
+
+  A server that doesn't send it, a 401 or 403, and a command over 790 s (it runs as a tracked process) leave `timing` absent. Nothing else about a result or an error changes.
+
+## 4.2.6
+
+### Patch Changes
+
+- 93b483c: Daytona and Namespace boot macOS through the standard `os` option. Daytona creates Macs with `createMacos` from `base-macos` (or a captured macOS image named as `templateId`) on Macs the organization reserves, sized `lg`, `xl` and `2xl` in Mac cores, always with an explicit lifetime; a create with no reserved Mac free fails naming Daytona's code (`NO_FREE_SLOT`, `NO_ACTIVE_RESERVATION`, …). Namespace boots bare Apple silicon Macs with no container, sized `lg` (6x14), `xl` (12x28) and `2xl` (16x56), runs commands on the Mac through `/bin/sh` with a usable `PATH`, keeps create-time envs in `~/.computesdk/env`, and refuses the Linux container's options on a Mac. Both declare `os` in `./metadata`, and their size resolvers read `os: 'macos'` so metadata callers get Mac shapes. `applyOsPatch` merges nested native OS options (Namespace's `instanceOptions.shape.os`) beside a caller's own instead of refusing them. The CLI's `--os` help describes Mac sizes.
+
+## 4.2.5
+
+### Patch Changes
+
+- 2986d38: Platform sandboxes no longer fail silently in benchmarks:
+
+  - A command killed at its `timeout` has `timedOut: true` on its result. It still exits 124, but a command that exits 124 on its own no longer looks the same. The shell and streamed-process helpers that adapters share set it too. A platform command with a timeout over 790 s that is killed at it now exits 124 as well, instead of 128.
+  - A result whose output was cut to its last 1 MiB has `truncated: true` and the full `stdoutBytes`/`stderrBytes`, and the SDK logs a warning.
+  - `instances.list()` includes paused sandboxes, which are still billed for storage. `getInfo()` reports a paused sandbox as `stopped` (it used to say `running`), with `metadata.platformStatus: 'paused'` and `metadata.pausedAt`. Metadata also carries the `region` and the `requestedImage`.
+
+## 4.2.4
+
+### Patch Changes
+
+- ebfa1a0: Add the standard `os` create option (`linux` or `macos`) and the `provider.os` declaration. Adapters boot Linux unless they declare otherwise; Tuist declares Linux and macOS (`os: 'macos'` sets `platform: 'darwin'`) and Offstage declares macOS only. The OS is resolved before the size, `compute` skips providers that cannot boot it, and the hosted platform forwards it. Tuist and Offstage gain `./metadata` entry points; Tuist now declares `getExpiresAt` and its command limit, without which it could not be constructed. The CLI takes `--os` on `create`, `run` and `route`, and `sandboxes settings set --os` sets the org's Sandboxes OS rule (what a create that names no OS boots), which `sandboxes settings` shows.
+
+## 4.2.3
+
+### Patch Changes
+
+- 67caf06: GPU sizes now cover every GPU memory amount in the model table: `gpu-32`, `gpu-40`, `gpu-96`, `gpu-192` and `gpu-288` join the existing sizes, so a size picks the RTX 5090, A100 40 GB, RTX PRO 6000 or B300 instead of skipping to a bigger card. Modal refuses `gpuClass` with `runtime: 'vm'` before create, since VM Sandboxes are CPU-only. A GPU patch no longer reports a conflict for the same nested value written with its keys in another order.
+
+## 4.2.2
+
+### Patch Changes
+
+- 93c4a41: Add standard GPU requests: `gpuClass` takes a GPU size (`gpu-16` to `gpu-180`, the least GPU memory per GPU) or exact models, a count of 1, 2, 4 or 8, and `spot` (off by default). Adapters declare their GPUs with a `gpus` resolver (`provider.gpus.list()` / `resolve()`), and a create records what it booted as `instance.gpuPlacement`. Modal declares its GPU Sandboxes (all preemptible, so spot-only); Daytona v0 declares on-demand and spot GPUs.
+
 ## 4.2.1
 
 ### Patch Changes

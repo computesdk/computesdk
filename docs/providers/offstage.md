@@ -147,6 +147,10 @@ try {
 - Each restore waits for a ready sandbox, including with `lazyCreate`. Omit the session on both provider and create to inherit the captured session. Set `session` explicitly to restore across headless and GUI modes.
 - GUI-to-GUI restores carry the sandbox’s standalone default keychain, including supported Chrome secrets. Headless snapshots and headless restores exclude keychains. Offstage-managed secrets are excluded. Credentials written to ordinary files can be captured. See [Offstage's API guide](https://api.offstage.cloud/llms.txt) for exclusions, retention and size limits.
 
+### Operating system
+
+Offstage boots macOS only: `provider.os.list()` is `['macos']`. `create({ os: 'macos' })` creates as usual, and `create({ os: 'linux' })` fails before any request with `InstanceOsError` code `unsupported`, so `compute` with several providers moves on to the next one. See [operating systems](../reference/os.md). `@computesdk/offstage/metadata` carries the same declarations (OS, lifetime, command limit) without opening connections.
+
 ## Sessions
 
 - **`headless`** (default): the sandbox's macOS user with no desktop. For `swift build`, `swift test`, `xcodebuild`, iOS simulators (`xcrun simctl`), Node, Python and scripts.

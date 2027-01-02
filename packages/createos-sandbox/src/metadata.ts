@@ -15,6 +15,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   PauseCapabilities,
+  SnapshotCapabilities,
 } from "@computesdk/provider";
 
 export const PROVIDER_NAME = "createos-sandbox";
@@ -162,6 +163,16 @@ export function createosTimeoutMinutes(ms: number | undefined): number | undefin
 }
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * `snapshot.create` takes a full snapshot (memory and disk) of a running
+ * sandbox, or forks a paused one into a paused copy; `create({ snapshotId })`
+ * forks either. The source keeps running.
+ */
+export const createosSandboxSnapshotCapabilities: SnapshotCapabilities = { scope: "rootfs", memory: true, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `createosSandbox(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way
  * `defineProvider` builds them, without the SDK.
@@ -171,11 +182,13 @@ export function createosSandboxMetadata(config: CreateosConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: PROVIDER_NAME,
     sizes: createInstanceSizeManager(config, createosSandboxSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...createosSandboxLifetime, extendable: false }, pause: createosSandboxPauseCapabilities, commandLimit: createosSandboxCommandLimit },
+    snapshot: { capabilities: createosSandboxSnapshotCapabilities },
   };
 }

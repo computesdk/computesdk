@@ -9,7 +9,7 @@
  */
 
 import { defineProvider, escapeShellArg } from '@computesdk/provider';
-import { orbleCommandLimit, orbleLifetime, orbleSizes, orblePauseCapabilities } from './metadata';
+import { orbleCommandLimit, orbleLifetime, orbleSizes, orblePauseCapabilities, orbleSnapshotCapabilities } from './metadata';
 import type { OrbleConfig, OrbleUser } from './metadata';
 
 export { ORBLE_SIZES, orbleMetadata } from './metadata';
@@ -378,10 +378,7 @@ export const orble = defineProvider<OrbleSandbox, OrbleConfig>({
     },
 
     snapshot: {
-      // A snapshot keeps the box's disk, memory and running programs. A running box pauses briefly while it is taken,
-      // then keeps running. A box started from it at the snapshot's size resumes where the snapshot was taken; at a
-      // larger size it boots from the snapshot's disk. The API answers once the snapshot is ready.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false, source: 'kept', fork: true },
+      capabilities: orbleSnapshotCapabilities,
       create: async (config: OrbleConfig, instanceId: string, options?: CreateSnapshotOptions): Promise<Snapshot> => {
         const auth = resolveConfig(config);
         const data = await request<OrbleSnapshotData>(auth, 'POST', boxPath(instanceId, '/snapshot'), options?.name ? { name: options.name } : {});

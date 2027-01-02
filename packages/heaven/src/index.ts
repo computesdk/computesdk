@@ -5,7 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import { defineProvider } from '@computesdk/provider';
 import { projectProvider, type HeavenProjectProvider } from './project';
-import { usesSandboxes, heavenLifetime, heavenRegions, heavenSizes, heavenPauseCapabilities, heavenCommandLimit } from './metadata';
+import { usesSandboxes, heavenLifetime, heavenRegions, heavenSizes, heavenPauseCapabilities, heavenCommandLimit, heavenSnapshotCapabilities } from './metadata';
 import type { InstanceSizeManager, Provider, ProviderSnapshotManager, ProviderTemplateManager, RegionManager } from '@computesdk/provider';
 import type { CreateInstanceOptions, InstanceInfo } from 'computesdk';
 import { apiKeyOf, call, change, domainOf, finished, HeavenError, organizationOf, poolOf } from './client';
@@ -244,9 +244,7 @@ const createHeavenProvider = defineProvider<HeavenComputer, HeavenConfig, Heaven
       getInstance: computer => computer,
     },
     snapshot: {
-      // The whole disk, taken while the Computer keeps running. A snapshot is kept with its Computer,
-      // and any number of Computers can be created from it. `scope: 'full'` on create saves memory too.
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true },
+      capabilities: heavenSnapshotCapabilities,
       create: createSnapshot,
       list: listSnapshots,
       delete: deleteSnapshot,

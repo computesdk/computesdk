@@ -54,7 +54,7 @@
   "dependencies": {
     "@computesdk/provider": "workspace:*",
     "computesdk": "workspace:*",
-    "gravixlayer": "^0.1.66"
+    "gravixlayer": "^0.1.67"
   },
   "devDependencies": {
     "@computesdk/test-utils": "workspace:*",

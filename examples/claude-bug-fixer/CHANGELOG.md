@@ -1,5 +1,78 @@
 # @computesdk/example-claude-bug-fixer
 
+## 0.0.24
+
+### Patch Changes
+
+- Updated dependencies [d2562b8]
+  - computesdk@4.2.11
+
+## 0.0.23
+
+### Patch Changes
+
+- Updated dependencies [11fef54]
+- Updated dependencies [37831bf]
+  - computesdk@4.2.10
+
+## 0.0.22
+
+### Patch Changes
+
+- Updated dependencies [24ff1e6]
+  - computesdk@4.2.9
+
+## 0.0.21
+
+### Patch Changes
+
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+  - computesdk@4.2.8
+
+## 0.0.20
+
+### Patch Changes
+
+- Updated dependencies [b78ab4f]
+  - computesdk@4.2.7
+
+## 0.0.19
+
+### Patch Changes
+
+- Updated dependencies [93b483c]
+  - computesdk@4.2.6
+
+## 0.0.18
+
+### Patch Changes
+
+- Updated dependencies [2986d38]
+  - computesdk@4.2.5
+
+## 0.0.17
+
+### Patch Changes
+
+- Updated dependencies [ebfa1a0]
+  - computesdk@4.2.4
+
+## 0.0.16
+
+### Patch Changes
+
+- Updated dependencies [67caf06]
+  - computesdk@4.2.3
+
+## 0.0.15
+
+### Patch Changes
+
+- Updated dependencies [93c4a41]
+  - computesdk@4.2.2
+
 ## 0.0.14
 
 ### Patch Changes

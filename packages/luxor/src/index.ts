@@ -15,7 +15,7 @@
  */
 
 import { defineProvider, escapeShellArg, resolveVolumeRef, isUnifiedVolumeMounts, withVolumeSettle } from "@computesdk/provider";
-import { luxorCommandLimit, LUXOR_MAX_INITIAL_LIFETIME_MS, luxorLifetime, luxorSizes, luxorPauseCapabilities } from "./metadata";
+import { luxorCommandLimit, LUXOR_MAX_INITIAL_LIFETIME_MS, luxorLifetime, luxorSizes, luxorPauseCapabilities, luxorSnapshotCapabilities } from "./metadata";
 import type { LuxorConfig } from "./metadata";
 
 export { luxorMetadata } from "./metadata";
@@ -704,10 +704,7 @@ const defineLuxorProvider = (providerId: string) => defineProvider<Session, Luxo
     },
 
     snapshot: {
-      // Memory snapshots: the restore resumes running processes and keeps the
-      // root filesystem, except /tmp, which Luxor empties on the source while
-      // capturing. The source keeps running.
-      capabilities: { scope: "rootfs", path: "/home/tenki", memory: true, destroysSource: false },
+      capabilities: luxorSnapshotCapabilities,
       create: async (config, sandboxId, options) => {
         const client = getClient(config);
         const snap = await client.createSnapshotAndWait(sandboxId, { name: options?.name });

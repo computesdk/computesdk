@@ -8,6 +8,8 @@
  * @see https://uno.place/docs/api
  */
 
+import { DirectChannel, DirectRunLost, DIRECT_WAIT_FROM_BYTES, type DirectGrantAnswer } from './direct'
+
 export const DEFAULT_BASE_URL = 'https://console.uno4.dev'
 /**
  * How long POST /boxes may take: a busy console can hold it well past the 30 s
@@ -247,8 +249,17 @@ export class UnoClient {
    */
   async createBox(req: UnoCreateBoxRequest, signal?: AbortSignal, opts: { waitReadyS?: number } = {}): Promise<UnoBox> {
     const waitS = Math.min(MAX_WAIT_READY_S, Math.max(0, Math.floor(opts.waitReadyS ?? 0)))
-    const path = waitS > 0 ? `/api/v1/boxes?wait_ready_s=${waitS}` : '/api/v1/boxes'
-    return (await this.request<UnoBox>('POST', path, req, { accept: [201, 200], signal, timeoutMs: CREATE_TIMEOUT_MS })).body
+    // `direct`: send a token for the machine's server along, where the account has that channel; others ignore it.
+    const path = `/api/v1/boxes?${waitS > 0 ? `wait_ready_s=${waitS}&` : ''}direct=true`
+    const over = this.direct.creating()
+    try {
+      const { direct, ...box } = (await this.request<UnoBox & { direct?: DirectGrantAnswer }>('POST', path, req, { accept: [201, 200], signal, timeoutMs: CREATE_TIMEOUT_MS })).body
+      // A token, not a property of the machine: it goes to the channel and nowhere else.
+      if (direct) this.direct.adopt(String(box.id), direct)
+      return box as UnoBox
+    } finally {
+      over()
+    }
   }
 
   /**
@@ -299,6 +310,7 @@ export class UnoClient {
    * idempotent, and a repeat of a delete that did land answers 404 — done.
    */
   async deleteBox(id: string | number): Promise<void> {
+    this.direct.forget(String(id))
     await this.deleteWithRetry(`/api/v1/boxes/${encodeURIComponent(String(id))}?purge=now`)
   }
 
@@ -575,6 +587,22 @@ export class UnoClient {
    */
   private readonly noFilesOn = new Set<string>()
 
+  /** Files straight to the machine's server, where the account has that channel; see `direct.ts`. */
+  readonly direct = new DirectChannel(
+    async (id, timeoutMs) => {
+      const res = await this.request<{ url: string; token: string; expires_at: string }>('POST', `/api/v1/boxes/${encodeURIComponent(id)}/direct`, undefined, {
+        accept: [200, 404],
+        timeoutMs,
+      })
+      return res.status === 200 ? res.body : null
+    },
+    (method, path, status, body) => apiError(method, path, status, body),
+    async timeoutMs => {
+      const res = await this.request<{ urls?: string[] }>('GET', '/api/v1/direct', undefined, { accept: [200, 404], timeoutMs })
+      return res.status === 200 ? (res.body.urls ?? []) : []
+    },
+  )
+
   /**
    * Read a whole file through the native file API. Returns `null` when the
    * API has no file endpoint (an older server, or not enabled for this
@@ -583,6 +611,9 @@ export class UnoClient {
    */
   async readFileNative(id: string | number, path: string): Promise<Buffer | null> {
     if (this.nativeFiles === false || this.noFilesOn.has(String(id))) return null
+    const direct = await this.direct.read(String(id), path)
+    if (direct) return direct
+    let mayGoDirect = true
     const url = filesUrl(id, path)
     const busyDeadline = Date.now() + BUSY_WAIT_MS
     for (let attempt = 0; ; ) {
@@ -595,6 +626,16 @@ export class UnoClient {
         clearTimeout(timer)
         if (res.status === 200 && (res.headers.get('content-type') ?? '').startsWith('application/octet-stream')) {
           const size = Number(res.headers.get('x-uno-file-size') ?? res.headers.get('content-length') ?? NaN)
+          this.nativeFiles = true
+          if (mayGoDirect && size >= DIRECT_WAIT_FROM_BYTES && (await this.direct.ready(String(id), size))) {
+            // Large and first met here: fetch it straight from the machine's server. This answer is
+            // dropped first, or its bytes would keep coming and share the link.
+            mayGoDirect = false
+            ctl.abort()
+            const faster = await this.direct.read(String(id), path, size)
+            if (faster) return faster
+            continue
+          }
           timer = setTimeout(() => ctl.abort(fileTimeout('transfer')), fileTransferTimeoutMs(size))
           const bytes = Buffer.from(await res.arrayBuffer())
           this.nativeFiles = true
@@ -663,6 +704,11 @@ export class UnoClient {
         await sleep(retryDelayMs(err, attempt++))
       }
     }
+  }
+
+  /** {@link DirectChannel.remove}, in its turn among the commands of this box. */
+  removeDirect(id: string, path: string, command: string): Promise<true | null> {
+    return this.withBoxTurn(id, () => this.direct.remove(id, path, command))
   }
 
   /** Commands in flight per box, see {@link withBoxTurn}. */
@@ -747,6 +793,16 @@ export class UnoClient {
     payload: { cmd: string; env?: Record<string, string>; timeout_s: number },
     opts: { waitS?: number; idempotencyKey?: string },
   ): Promise<UnoRun> {
+    // A caller with a key of its own may repeat the command through the API.
+    if (!opts.idempotencyKey) {
+      try {
+        const direct = await this.direct.run(String(id), payload)
+        if (direct) return direct
+      } catch (err) {
+        if (!(err instanceof DirectRunLost)) throw err
+        throw new UnoError(`Uno run failed: ${err.code}${err.body.command_started === false ? '' : ' (the command may have started)'}`, 503, err.code, err.body)
+      }
+    }
     const waitS = opts.waitS ?? 50
     const idempotencyKey = opts.idempotencyKey ?? crypto.randomUUID()
     const path = `/api/v1/boxes/${encodeURIComponent(String(id))}/run`

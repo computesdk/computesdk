@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities, SnapshotCapabilities } from '@computesdk/provider';
 
 /**
  * Catalog bounds of public ArkerHQ goldens (https://arker.ai/docs/vms). A fork
@@ -103,6 +103,15 @@ export const arkerPauseCapabilities: PauseCapabilities = { memory: true };
 export const arkerCommandLimit: DeclaredCommandLimit = { unbounded: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * The whole root disk (including /tmp, which is not a tmpfs) and running
+ * processes; the source keeps running.
+ */
+export const arkerSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: true, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `arker(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without `@arker-ai/sdk`.
@@ -112,11 +121,13 @@ export function arkerMetadata(config: ArkerConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'arker',
     sizes: createInstanceSizeManager(config, arkerSizes),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...arkerLifetime, extendable: true }, commandLimit: arkerCommandLimit, pause: arkerPauseCapabilities },
+    snapshot: { capabilities: arkerSnapshotCapabilities },
   };
 }

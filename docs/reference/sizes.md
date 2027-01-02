@@ -2,15 +2,17 @@
 
 `sizeClass` requests a standard CPU/RAM size on the selected provider. It is opt-in: omitting it (or passing `undefined`) preserves the provider's native defaults and options. It is not an alias for the provider-specific `size` option.
 
-| `sizeClass` | vCPU | Memory (MiB) |
-| --- | ---: | ---: |
-| `xs` | 1 | 1024 |
-| `sm` | 1 | 2048 |
-| `md` | 2 | 4096 |
-| `lg` | 4 | 8192 |
-| `xl` | 8 | 16384 |
-| `2xl` | 16 | 32768 |
-| `3xl` | 32 | 65536 |
+| `sizeClass` | Same as | vCPU | Memory (MiB) |
+| --- | --- | ---: | ---: |
+| `xs` | `xsmall` | 1 | 1024 |
+| `sm` | `small` | 1 | 2048 |
+| `md` | `medium` | 2 | 4096 |
+| `lg` | `large` | 4 | 8192 |
+| `xl` | `xlarge` | 8 | 16384 |
+| `2xl` | `2xlarge` | 16 | 32768 |
+| `3xl` | `3xlarge` | 32 | 65536 |
+
+Each size has two spellings, and both work everywhere a size does, in any case. `sizeClass: 'large'` is `sizeClass: 'lg'`. On the hosted platform (`platform()`), `size: 'lg'` is `size: 'large'`. The CLI's `--size` and the platform API take either spelling. Adapters and size resolvers only ever see the short size class (`INSTANCE_SIZE_NAMES`, `canonicalInstanceSizeClass`). On `platform()`, `sizeClass` is sent as the platform `size`; a create can't name both.
 
 ```typescript
 import { namespace } from '@computesdk/namespace';
@@ -35,6 +37,17 @@ vCPU picks the size; memory is a floor.
 - Each adapter maps a size to the smallest listed shape that qualifies. Adapters declaring a shape outside these rules are rejected as `invalid`.
 
 To use a shape that is not a standard size, pin the provider and pass its native options. The instance's immutable `sizing` contains the same request/resource metadata, without `nativeOptions`. These are adapter declarations, not measurements or account/region availability guarantees.
+
+### Exact sizes on the hosted platform
+
+On `platform()` a size is a minimum by default: a provider may boot a bigger shape for it (Lightning's `large` is 4 vCPU / 16 GiB). `sizeMatch: 'exact'` places only on providers whose box is exactly the size's vCPU and memory (`large` = 4 vCPU / 8 GiB), on create, plan and groups; `defaults.sizeMatch` applies it to every create. When none fits, the create rejects with the platform's `no_provider_fits`, whose details name the nearest larger shapes in the walk (`nearest`) and the providers that sell the exact shape (`exactElsewhere`). It is Linux CPU only: the platform refuses it with `os: 'macos' | 'windows'` or a `gpuClass`. The CLI spells it `--size-exact`.
+
+```typescript
+import { platform } from '@computesdk/platform';
+
+const router = platform({ apiKey: process.env.COMPUTESDK_API_KEY });
+const sandbox = await router.instances.create({ size: 'large', sizeMatch: 'exact' });
+```
 
 ## Errors and conflicts
 
@@ -83,15 +96,17 @@ In multi-provider `compute` mode, `sizeClass` pins the normally selected provide
 | [inis.run](../providers/inis.md) | `xs`–`xl` exact | Native `vcpus` / `memMb` (1, 2, 4 or 8 vCPUs). `2xl` and `3xl` are `unsupported`. `snapshotId` or `volumes` is `unsupported` (the session keeps its source's size). Native `size`/`vcpus`/`memMb` with `sizeClass` is a `conflict`. |
 | [InstaBox](../providers/instabox.md) | md→2/4 GiB, lg→4/8, xl→8/16, 2xl→16/32, 3xl→32/64 | Native `vcpus` and `memMiB`. `xs` and `sm` are `unsupported` (no 1 vCPU size). Native fields with `sizeClass` are a `conflict`. Available sizes depend on the plan; the free plan has 4/8 only. |
 | [Isorun](../providers/isorun.md) | `xs`, `md`, `lg`, `xl` | Fixed `vcpus`/`memMiB` pairings 1/1, 2/4, 4/8, 8/16 GiB; `md`–`xl` also send `diskMiB` 16384/32768/65536, and an explicit `diskMiB` takes precedence. `sm`, `2xl`, `3xl` are `unsupported`. `snapshotId` with `sizeClass` is `unsupported`. Native `vcpus`/`memMiB` with `sizeClass` is a `conflict`. |
-| [Kedge](../providers/kedge.md) | All seven tiers, exact | Maps to `cpus` and `memoryMb` on creation. These fields, `memory_mb` and snapshot or template restores conflict with `sizeClass`. `cpuBurst` supports `xs` and `sm` only. |
+| [Kedge](../providers/kedge.md) | All seven tiers, exact | Maps to `cpus` and `memoryMb`. Omit `sizeClass` when setting either field or restoring a snapshot or template. `xs` and `sm` can burst to four cores unless `cpuBurst` is `false`. |
 | [Leap0](../providers/leap0.md) | `xs`, `sm`, `md`, `lg` | Native `vcpu` / `memory` (MiB); fixed 10 GiB disk reported as `resolved.diskMiB`. `xl`, `2xl`, `3xl` are `unsupported` (8 vCPU / 8192 MiB limit); `snapshotId` with `sizeClass` is `unsupported`; native `vcpu`/`memory` with `sizeClass` is a `conflict`. |
 | [Lightning](../providers/lightning.md) | xs→cpu-1, md→cpu-2 (2/8 GiB), lg→cpu-4 (4/16 GiB), xl→cpu-8 (8/32 GiB), 2xl→cpu-16 (16/64 GiB); sm, 3xl unsupported | Named `instanceType`; tier default disk (10/40/60/80 GiB) reported in resolved.diskMiB, `storageGb` overrides it; sizeClass + native `instanceType` → conflict |
 | [MIOSA](../providers/miosa.md) | xs and sm→`xs` (1/2 GiB/10 GiB disk), md→`small` (2/4/10), lg→`medium` (4/8/20), xl→`large` (8/16/40), 2xl→`xl` (16/32/80); 3xl unsupported | Named `size` contract (fixed disk in `resolved.diskMiB`); conflicts with `size`/`cpu_count`/`memory_mb`/disk fields; refused with `snapshotId`; non-xs sizes go via the account API |
 | [Modal](../providers/modal.md) | All seven tiers | VMs use a 0.125-core CPU request and a whole-core limit matching the guest vCPU count. gVisor uses vCPU/2 for both the CPU request and limit. All runtimes set `memoryMiB` and `memoryLimitMiB`; fixed 512 GiB sandbox disk reported as `resolved.diskMiB`. Applies to default image, `templateId` and `snapshotId` creates. `memoryLimitMiB` with `sizeClass` is a `conflict`; a VM sidecar memory reserve is `unsupported`. |
+| [Munito](../providers/munito.md) | `xs` through `2xl` | `xs`/`md`/`lg` use snapshot presets `small`/`default`/`large` (1/1, 2/4, 4/8 GiB); `sm`/`xl`/`2xl` use exact `vcpus` / `memory_mib` (1/2, 8/16, 16/32 GiB). Default 10 GiB disk reported in `resolved.diskMiB` (`disk_gib` up to 100 overrides it). `3xl` is `unsupported` (16 vCPU / 32 GiB cap); `desktop` and `ci` templates require `md` or larger; `snapshotId` and `image` with `sizeClass` are `unsupported`; native `size`/`vcpus`/`memory_mib` with `sizeClass` is a `conflict`. |
 | [Offbox](../providers/offbox.md) | `xs`–`2xl` exact | Native `cpus` / `memoryMb` (any shape up to 16 vCPUs and 64 GiB); default 40 GB disk, `diskGb` overrides it. `3xl` is `unsupported`. Also with `snapshotId` (the shape overrides the snapshot's). Native `size`/`cpus`/`memoryMb` with `sizeClass` is a `conflict`. |
 | [Orble](../providers/orble.md) | xs and sm→`micro` (1/2 GiB), md→`s` (2/4), lg→`m` (4/8), xl→`l` (8/16) | Native `size`; 64 GiB disk at every size, reported in `resolved.diskMiB`. `2xl` and `3xl` are `unsupported`. Native `size` with `sizeClass` is a `conflict`. A box started from a snapshot (`snapshotId` or `templateId`) is at least the snapshot's size; a smaller `sizeClass` fails at create. |
 | [PC Place](../providers/pcplace.md) | xs→`1gb` (1/1 GiB), sm→`2gb` (1/2), md→`4gb` (2/4), lg→`16gb` (4/16), xl→`32gb` (8/32) | Native `size`; the disk for each size is in `resolved.diskMiB`. `2xl` and `3xl` are `unsupported`. Native `size` with `sizeClass` is a `conflict`. |
 | [Pethost](../providers/pethost.md) | md→`SMALL` (2/4 GiB/10 GiB disk), lg→`DEFAULT` (4/8/20), xl→`LARGE` (8/16/40), 2xl→`XLARGE` (16/32/80) | Native `size`, also with `templateId`/`snapshotId` (a saved template takes its own size or larger). The plan bounds the largest size. xs, sm and 3xl are `unsupported`; native `size` with `sizeClass` is a `conflict`. |
+| [Prime Intellect](../providers/prime-intellect.md) | All seven tiers | Exact `cpu_cores` / `memory_gb` per create (up to 48 vCPU and 128 GB without GPUs); 32 GB default disk reported in `resolved.diskMiB` (`disk_size_gb` overrides it). Also sizes the host of a `gpuClass` box. Native `cpu_cores`/`memory_gb` with `sizeClass` is a `conflict`. |
 | [Promigence](../providers/promigence.md) | xs→`xsmall` (1/1 GiB), md→`small` (2/4), lg→`medium` (4/16), xl→`large-16` (8/16), 2xl→`xlarge` (16/32), 3xl→`2xlarge` (32/64); sm unsupported | `tier` only on image builds; md without image uses the small base; other sizes without image boot per-account `csdk-node22-*` snapshots (`sizeSnapshots` overrides); snapshots unsupported; `tier` + sizeClass is a conflict |
 | [Railway](../providers/railway.md) | xs–3xl | Exact per-create `resources` (`cpu` vCPUs, `memoryGB` decimal GB) on fresh and checkpoint (`snapshotId`) creates, sent through the `sandboxCreate` GraphQL mutation. Plan caps apply at create time (Pro 24 vCPU / 24 GB, Hobby 8 / 8, Trial/Free 2 / 2, Enterprise per agreement) and refuse rather than shrink. |
 | [Runloop](../providers/runloop.md) | `xs`, `sm`, `md`, `lg`, `xl`, `2xl` | `CUSTOM_SIZE` via `launch_parameters.custom_cpu_cores`, `custom_gb_memory`, and `custom_disk_size`, including blueprint and disk snapshot creates. Custom sizes need 2 GiB per vCPU, so `xs` is 1 vCPU / 2 GiB. `3xl` is unsupported (16 vCPU / 64 GiB cap). |
@@ -110,7 +125,7 @@ In multi-provider `compute` mode, `sizeClass` pins the normally selected provide
 | [HopX](../providers/hopx.md) | Per-size templates when configured | The template fixes CPU and memory. Set `sizeTemplates` to a template per size; unset sizes are `unconfigured`. Explicit `templateId`/`snapshotId` is `unsupported` with `sizeClass`. |
 | [kosa8](../providers/kosa8.md) | Per-size templates when configured | Same as HopX: `sizeTemplates` per size, otherwise `unconfigured`. |
 | [Lelantos](../providers/lelantos.md) | Per-size templates when configured | Same as HopX: `sizeTemplates` per size, otherwise `unconfigured`. |
-| [LumiCage](../providers/lumicage.md) | Per-size templates when configured | Same as HopX: `sizeTemplates` per size, otherwise `unconfigured`. |
+| [LumiCage](../providers/lumicage.md) | xs–xl | Template-sized, booting platform public `base-xs`, `base-sm`, `base-md`, `base-lg`, and `base-xl` by default (override via `sizeTemplates`). `xl` (8 vCPU / 16 GiB) requires a Pro account and fails on Base (4 vCPU / 8 GiB cap). `2xl`/`3xl` are `unknown` unless configured; `templateId`/`snapshotId` is `unsupported`; native `cpuCount`/`memoryMB` is a `conflict`. |
 | [microsandbox](../providers/microsandbox.md) | All seven tiers | Exact `cpus` / `memoryMiB`. `snapshotId` is `unsupported`. |
 | [NeevCloud](../providers/neevcloud.md) | All seven tiers | Exact `cpu` / `memory` (sent as `resources.cpu` / `memory_gb`). `snapshotId`/`templateId` is `unsupported`. |
 | [Northflank](../providers/northflank.md) | xs–2xl | `deploymentPlan` nf-compute-100-1, -100-2, -200-4, -400, -800-16, -1600-32. 3xl is `unsupported`; `snapshotId`/`templateId` is `unsupported`. |

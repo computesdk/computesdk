@@ -12,11 +12,12 @@
  *   another, booting the wrong shape.
  * - Conflict accepted: native `cpu`/`memory` (or core selectors like `size`)
  *   combined with sizeClass silently picks one of them.
- * - Over-claim: Shared-tier requests above its 8 vCPU / 16 GiB cap, or GPU /
- *   pool placement with unlisted limits, are reported as supported.
+ * - Over-claim: Shared-tier requests above its 8 vCPU / 16 GiB cap, or
+ *   compute-pool placement with unlisted limits, are reported as supported.
+ *   (A GPU box takes cpu/memory like any other; gpus.test.ts covers it.)
  * - Side effects: discovery or a refused create calls the vendor API.
- * - Leak: sizeClass is passed to beam-js, or sizing without sizeClass changes
- *   the native defaults.
+ * - Leak: sizeClass is passed to beam-js, or a native memory is replaced by
+ *   the adapter's default.
  */
 import beamClient, { Sandbox, type SandboxInstance } from '@beamcloud/beam-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -73,10 +74,16 @@ describe('Beam standard size mapping (mock-only)', () => {
     expect(configs.map(c => [c.cpu, c.memory])).toEqual([[1, 2048], [4, 8192]]);
   });
 
-  it('leaves Beam defaults alone without sizeClass', async () => {
+  it('defaults to the xs size, 1 vCPU and 1 GiB, without sizeClass', async () => {
     const { configs } = mockBeam();
     await beam(credentials).instances.create({});
-    expect(configs[0]).toMatchObject({ cpu: 1, memory: 128 });
+    expect(configs[0]).toMatchObject({ cpu: 1, memory: 1024 });
+  });
+
+  it('keeps a native memory below the default', async () => {
+    const { configs } = mockBeam();
+    await beam(credentials).instances.create({ memory: 256 } as Parameters<ReturnType<typeof beam>['instances']['create']>[0]);
+    expect(configs[0]).toMatchObject({ cpu: 1, memory: 256 });
   });
 
   it.each([
@@ -110,9 +117,17 @@ describe('Beam standard size mapping (mock-only)', () => {
     expect(configs[0]).toMatchObject({ cpu: 8, memory: 16384 });
   });
 
-  it.each([{ gpu: 'A10G' }, { gpuCount: 1 }, { pool: 'private' }])('does not claim sizes for GPU/pool placement %j', async extra => {
+  it('does not claim sizes for compute-pool placement', async () => {
     const { create } = mockBeam();
-    await expect(beam(credentials).instances.create({ sizeClass: 'md', ...extra } as any)).rejects.toMatchObject({ code: 'unknown' });
+    await expect(beam(credentials).instances.create({ sizeClass: 'md', pool: 'private' } as any)).rejects.toMatchObject({ code: 'unknown' });
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each([{ gpu: 'A10G' }, { gpuCount: 1 }, { gpu: 'H100', gpuCount: 1 }])('sizes a native GPU create %j like any other and keeps the native GPU fields', async extra => {
+    const { configs } = mockBeam();
+    const sandbox = await beam(credentials).instances.create({ sizeClass: 'md', ...extra } as any);
+    expect(configs[0]).toMatchObject({ cpu: 2, memory: 4096, ...extra });
+    expect(sandbox.sizing).toMatchObject({ requested: { sizeClass: 'md' }, resolved: { vcpus: 2, memoryMiB: 4096 } });
+    expect(sandbox.gpuPlacement).toBeUndefined();
   });
 });

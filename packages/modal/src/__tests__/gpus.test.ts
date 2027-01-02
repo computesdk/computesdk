@@ -10,6 +10,7 @@
  * 4. Lost or leaked fields: `gpuClass` reaches Modal, or the gVisor CPU quota
  *    from `sizeClass` isn't applied to a GPU box.
  * 5. Discovery side effects: listing GPUs calls Modal.
+ * 6. Late failure: `runtime: 'vm'` (CPU-only on Modal) reaches Modal with a GPU.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -71,6 +72,8 @@ describe('Modal GPU declarations (mock-only)', () => {
     [{ size: 'gpu-24', spot: true }, 'L4'],
     [{ size: 'gpu-48', spot: true }, 'L40S'],
     [{ size: 'gpu-80', count: 4, spot: true }, 'A100-80GB:4'],
+    [{ size: 'gpu-96', spot: true }, 'RTX-PRO-6000'],
+    [{ size: 'gpu-288', spot: true }, 'B300'],
   ] as const)('sends %j as gpu %s and strips gpuClass', async (gpuClass, gpu) => {
     const sandbox = await provider().instances.create({ gpuClass });
     const params = creates()[0].args[2];
@@ -82,6 +85,13 @@ describe('Modal GPU declarations (mock-only)', () => {
   it('refuses A10 above 4 GPUs', async () => {
     await expect(provider().instances.create({ gpuClass: { model: 'a10', count: 8, spot: true } }))
       .rejects.toMatchObject({ code: 'unsupported' });
+  });
+
+  it('refuses a GPU on the CPU-only VM runtime before any API call', async () => {
+    await expect(provider().instances.create({ runtime: 'vm', gpuClass: { model: 'l4', spot: true } }))
+      .rejects.toMatchObject({ name: 'InstanceGpuError', code: 'unsupported', message: expect.stringContaining('gVisor') });
+    expect(h.state.calls).toEqual([]);
+    expect(modalMetadata().gpus.resolve({ model: 'l4', spot: true }, { runtime: 'gvisor' })).toMatchObject({ status: 'supported' });
   });
 
   it('applies the gVisor CPU quota of a standard size to a GPU box', async () => {

@@ -25,6 +25,7 @@ import {
   kubiRegions,
   kubiSizes,
   kubiPauseCapabilities,
+  kubiSnapshotCapabilities,
 } from './metadata';
 import type { KubiConfig } from './metadata';
 
@@ -508,7 +509,7 @@ export const kubi = defineProvider<KubiSandbox, KubiConfig>({
 
     // A snapshot is a Kubi template: the screen's disk, saved; new screens start from it with snapshotId.
     snapshot: {
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', fork: true, readiness: 'immediate' },
+      capabilities: kubiSnapshotCapabilities,
       create: async (config: KubiConfig, sandboxId: string, options?: { name?: string }) => {
         const conn = connection(config);
         const name = (options?.name ?? `snapshot-${Date.now()}`).toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+/, '').slice(0, 63) || `snapshot-${Date.now()}`;

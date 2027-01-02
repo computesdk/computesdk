@@ -91,6 +91,24 @@ describe('platform router options', () => {
     expect(provider.sandbox.pause).toEqual({ memory: false, createOptions: { requirePause: 'files' } });
   });
 
+  it('forwards sizeMatch for create and plan, from the call or the defaults, and refuses an unknown mode', async () => {
+    const { provider, sent } = setup();
+    await provider.sandbox.create({ size: 'lg', sizeMatch: 'exact' } as never);
+    expect(sent()).toEqual({ size: 'large', sizeMatch: 'exact' });
+    await provider.sandbox.plan!({ size: 'large', sizeMatch: 'exact' } as never);
+    expect(sent()).toEqual({ size: 'large', sizeMatch: 'exact', dryRun: true });
+    // Not sent unless asked for: a size stays a minimum by the platform's default.
+    await provider.sandbox.create({ size: 'large' } as never);
+    expect(sent()).toEqual({ size: 'large' });
+    await expect(provider.sandbox.create({ size: 'large', sizeMatch: 'strict' } as never)).rejects.toThrow(/sizeMatch must be "minimum" or "exact"/);
+
+    const defaulted = setup({ size: 'medium', sizeMatch: 'exact' });
+    await defaulted.provider.sandbox.create();
+    expect(defaulted.sent()).toEqual({ size: 'medium', sizeMatch: 'exact' });
+    await defaulted.provider.sandbox.create({ sizeMatch: 'minimum' } as never);
+    expect(defaulted.sent()).toEqual({ size: 'medium', sizeMatch: 'minimum' });
+  });
+
   it('forwards requirePause and refuses an unknown mode', async () => {
     const { provider, sent } = setup();
     await provider.sandbox.create({ requirePause: 'memory' } as never);

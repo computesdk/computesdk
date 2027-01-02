@@ -28,6 +28,7 @@ import {
   groundboxSizes,
   type GroundboxConfig,
   groundboxPauseCapabilities,
+  groundboxSnapshotCapabilities,
 } from './metadata';
 import type {
   CommandResult,
@@ -614,7 +615,7 @@ export const groundbox = (groundboxConfig: GroundboxConfig & ProcessRuntimeOptio
     // Kept snapshots: a moment of a running sandbox (memory, processes and disk) that outlives
     // it. The source keeps running; any number of sandboxes start from one snapshot.
     snapshot: {
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false, source: 'kept', fork: true, readiness: 'eventual' },
+      capabilities: groundboxSnapshotCapabilities,
 
       // Groundbox snapshots have a label and no metadata: `name` is the label, metadata is not sent.
       // A running sandbox's memory is always kept with it, so `scope` changes nothing.

@@ -11,7 +11,7 @@ import { defineProvider, escapeShellArg } from '@computesdk/provider';
 import type {
   CommandResult, InstanceInfo, CreateInstanceOptions, FileEntry, RunCommandOptions,
 } from '@computesdk/provider';
-import { upstashCommandLimit, upstashLifetime, upstashSizes, upstashPauseCapabilities } from './metadata';
+import { upstashCommandLimit, upstashLifetime, upstashSizes, upstashPauseCapabilities, upstashSnapshotCapabilities } from './metadata';
 import type { UpstashConfig } from './metadata';
 
 export { UPSTASH_BOX_SIZES, upstashMetadata } from './metadata';
@@ -432,8 +432,7 @@ export const upstash = defineProvider<UpstashSandboxInstance, UpstashConfig>({
     },
 
     snapshot: {
-      // Restores keep the root filesystem, except tmpfs mounts (/var/tmp, /var/cache, /var/log, /root, /run, /dev/shm).
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: false },
+      capabilities: upstashSnapshotCapabilities,
 
       create: async (config: UpstashConfig, sandboxId: string, options?: { name?: string }) => {
         const apiKey = config.apiKey || process.env.UPSTASH_BOX_API_KEY!;

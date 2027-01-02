@@ -136,6 +136,21 @@ Like sizes, a GPU needs an image create (`node:22` unless `image` or
 `regionClass` is dropped as a preference and fails with `regionMode: 'only'`.
 v2 (`daytona`) declares no GPUs yet.
 
+### macOS
+
+`os: 'macos'` boots a Mac through Daytona's `createMacos`, from the `base-macos` image (macOS 26 with Xcode and its simulators, Homebrew with git, Node.js and fastlane, and Python; user `lume`, an administrator with passwordless `sudo`). A captured macOS image boots when named as `templateId`.
+
+```typescript
+const mac = await compute.sandbox.create({ os: 'macos', sizeClass: 'xl', timeout: 60 * 60_000 });
+```
+
+- Macs run on Mac reservations the Daytona organization holds, bought in 24-hour periods or 30-day terms, up to two sandboxes per Mac. Creates use any fitting reservation; with the organization's auto-reserve setting on, a create with no free Mac buys a 24-hour reservation. Pass `reservation` to pin one.
+- A Mac create needs a region when the organization can use Macs in several regions. Without `region` or `regionClass`, the adapter names the region of one of the organization's Mac reservations: the one passed as `reservation` (read by its id), else the first active one with room for the size, else the first active one. It reads up to 5 pages of `reservations.list()` (1,000 reservations, since ended ones stay listed) and stops at the first fit. With no active reservation it names none, and Daytona refuses the create when it needs one ("region is required"). So an organization with no reservation needs one, or a `region`, before its first Mac: the adapter never names a region that its auto-reserve could buy a 24-hour Mac in.
+- Sizes are Mac cores and memory: `lg` (4 cores, 8 GiB), `xl` (8, 16), `2xl` (16, 32). Below 4 cores and above 18 there is no Mac. No size boots the reserved model's default.
+- The lifetime is always sent (Daytona's default deletes a Mac after 300 s) and a Mac is deleted when it ends, freeing its slot.
+- No reserved Mac with room (`NO_ACTIVE_RESERVATION`, `NO_FREE_SLOT`, `NO_MAC_AVAILABLE`, `MAC_DISK_FULL`, `AUTO_RESERVE_LIMIT_REACHED`) fails the create with that code, so a router tries the next provider. Macs must be enabled for the organization, or creates fail with `FEATURE_NOT_ENABLED`.
+- A registry image or a Linux snapshot can't boot on a Mac.
+
 ### Configuration Options
 
 ```typescript

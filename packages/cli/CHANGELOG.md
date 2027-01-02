@@ -1,5 +1,110 @@
 # @computesdk/cli
 
+## 2.9.2
+
+### Patch Changes
+
+- d2562b8: Exact sizes on the hosted platform. `sizeMatch: 'exact'` (or `defaults.sizeMatch`) on a `platform()` create or plan places only on providers whose box is exactly the size's vCPU and memory, where a size is otherwise a minimum; `PlatformSizeMatch` is exported. The CLI adds `--size-exact` to `new`, `sandboxes create`, `run`, `route`/`quote`, group creates and `tasks start`, its help lists each size's exact shape, and `route` prints the platform's size note when a minimum pick boots a bigger shape.
+- Updated dependencies [d2562b8]
+  - computesdk@4.2.11
+  - @computesdk/platform@0.2.40
+
+## 2.9.1
+
+### Patch Changes
+
+- 4b76e63: `compute agents` now drives the canonical `/api/v1/agents` API: agents on sandboxes (Claude Code, OpenCode, Pi, Hermes, …) with `list`, `create <kind>` (`--prompt`, `--subscription`, `--gateway`/`--model`, `--repo`, `--env`, `--body`, `--wait`), `get --wait`, `destroy`, `pause`, `resume`, `prompt [--new] [--wait]`, `replies [--turn] [--wait] [--wait-timeout]`, `model-sources` and `routing`. The legacy managed-agents commands (`run`, `session`, `send`, `events`, `stop`, `sessions`, `update`) and their `/api/v1/agent-sessions` API are removed. New `compute tasks` drives coding tasks over `/api/v1/tasks` (`start` one or a fleet with `--tasks-file`, `list --fleet --state`, `get --wait`, `answer`, `revise`, `cancel`, `files -o`), and `compute sandboxes prompt|replies|fleet` prompt any sandbox with a harness module and create up to 50 at once.
+
+## 2.9.0
+
+### Minor Changes
+
+- 82581e6: Add `compute init`: one command that sets ComputeSDK up for the agents on this machine. It signs in with the device flow (or reuses a stored login or `COMPUTE_API_KEY`), detects Claude Code, Codex, Cursor and Factory Droid and adds the ComputeSDK MCP server to each (through `claude mcp add` / `droid mcp add`, or a merge into Cursor's `mcp.json` and Codex's `config.toml` that touches only the `computesdk` entry), and installs the `sandbox-router`, `compute-sandboxes-cli` and `compute-actions-cli` skills. Agents can run it too: `--yes`, `--client`, `--scope user|project`, `--auth oauth|api-key`, `--no-login` / `--no-mcp` / `--no-skills`, `--dry-run` and `--json`. With `--json` it never prompts; a sign-in it can't finish alone answers `auth.status: "pending"` with the URL and code, and `compute init --json --wait` completes it.
+
+### Patch Changes
+
+- 11fef54: A platform sandbox's `os` (`linux` or `macos`) is on `SandboxSummary` and `SandboxDetail`, as the platform now reports it on every sandbox; it is absent from older servers. On the CLI, `compute sandboxes options --os macos` lists only providers that boot macOS, with Mac sizes at Mac prices (`--os linux`, or none, lists Linux), size columns run smallest first including `2xlarge` and `3xlarge`, and `sandboxes get` and `list` say `macOS` on a Mac.
+- 37831bf: Windows sandboxes: `os: 'windows'` is a standard OS. AWS EC2 boots it from a Windows Server AMI and runs commands through SSM `AWS-RunPowerShellScript`; Namespace boots bare Windows Server machines on amd64 (`shape.os: "windows"`). Windows instances run PowerShell, with a PowerShell filesystem fallback (`PowerShellFileSystem`) and the new `InstanceMethods.shell` hook. The CLI takes `--os windows`.
+- Updated dependencies [11fef54]
+- Updated dependencies [37831bf]
+  - computesdk@4.2.10
+  - @computesdk/platform@0.2.39
+
+## 2.8.9
+
+### Patch Changes
+
+- 24ff1e6: Sizes take either spelling everywhere, in any case: a size class (`lg`) and its platform name (`large`) are the same size.
+
+  - `sizeClass: 'large'` is `sizeClass: 'lg'`, and adapters and size resolvers still only see `lg`. New exports: `INSTANCE_SIZE_NAMES` and `canonicalInstanceSizeClass`.
+  - The hosted `platform()` provider takes `size: 'lg'` as well as `size: 'large'`, and gains the missing `xsmall`. It now also takes `sizeClass`, sent as the platform `size`.
+  - The CLI's `--size` (create, route, move, resize) and `--cap` take either spelling and send the platform name. Their help lists both spellings and says that a Mac with no size gets each provider's smallest Mac, not `medium`.
+
+- Updated dependencies [24ff1e6]
+  - computesdk@4.2.9
+  - @computesdk/platform@0.2.38
+
+## 2.8.8
+
+### Patch Changes
+
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+- Updated dependencies [2244ef3]
+  - computesdk@4.2.8
+  - @computesdk/platform@0.2.37
+
+## 2.8.7
+
+### Patch Changes
+
+- Updated dependencies [b78ab4f]
+  - computesdk@4.2.7
+  - @computesdk/platform@0.2.36
+
+## 2.8.6
+
+### Patch Changes
+
+- 93b483c: Daytona and Namespace boot macOS through the standard `os` option. Daytona creates Macs with `createMacos` from `base-macos` (or a captured macOS image named as `templateId`) on Macs the organization reserves, sized `lg`, `xl` and `2xl` in Mac cores, always with an explicit lifetime; a create with no reserved Mac free fails naming Daytona's code (`NO_FREE_SLOT`, `NO_ACTIVE_RESERVATION`, …). Namespace boots bare Apple silicon Macs with no container, sized `lg` (6x14), `xl` (12x28) and `2xl` (16x56), runs commands on the Mac through `/bin/sh` with a usable `PATH`, keeps create-time envs in `~/.computesdk/env`, and refuses the Linux container's options on a Mac. Both declare `os` in `./metadata`, and their size resolvers read `os: 'macos'` so metadata callers get Mac shapes. `applyOsPatch` merges nested native OS options (Namespace's `instanceOptions.shape.os`) beside a caller's own instead of refusing them. The CLI's `--os` help describes Mac sizes.
+- Updated dependencies [93b483c]
+  - computesdk@4.2.6
+  - @computesdk/platform@0.2.35
+
+## 2.8.5
+
+### Patch Changes
+
+- Updated dependencies [2986d38]
+  - computesdk@4.2.5
+  - @computesdk/platform@0.2.34
+
+## 2.8.4
+
+### Patch Changes
+
+- ebfa1a0: Add the standard `os` create option (`linux` or `macos`) and the `provider.os` declaration. Adapters boot Linux unless they declare otherwise; Tuist declares Linux and macOS (`os: 'macos'` sets `platform: 'darwin'`) and Offstage declares macOS only. The OS is resolved before the size, `compute` skips providers that cannot boot it, and the hosted platform forwards it. Tuist and Offstage gain `./metadata` entry points; Tuist now declares `getExpiresAt` and its command limit, without which it could not be constructed. The CLI takes `--os` on `create`, `run` and `route`, and `sandboxes settings set --os` sets the org's Sandboxes OS rule (what a create that names no OS boots), which `sandboxes settings` shows.
+- Updated dependencies [ebfa1a0]
+  - computesdk@4.2.4
+  - @computesdk/platform@0.2.33
+
+## 2.8.3
+
+### Patch Changes
+
+- 91aa6ad: Add sandbox post-boot operations to `@computesdk/cli`: `compute restart`, `compute move`, `compute resize`, per-sandbox `compute connections get|set`, and `compute backups list|schedule|create` (all available both at top level and under `compute instances`).
+- Updated dependencies [67caf06]
+  - computesdk@4.2.3
+  - @computesdk/platform@0.2.32
+
+## 2.8.2
+
+### Patch Changes
+
+- Updated dependencies [93c4a41]
+  - computesdk@4.2.2
+  - @computesdk/platform@0.2.31
+
 ## 2.8.1
 
 ### Patch Changes

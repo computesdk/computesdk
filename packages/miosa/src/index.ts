@@ -20,7 +20,8 @@ import {
   withVolumeSettle,
 } from "@computesdk/provider";
 import { RunnerClient } from "./runner-entry";
-import { miosaCommandLimit, miosaLifetime, MIOSA_MAX_TIMEOUT_MS, baseUrlFromEnv, DEFAULT_BASE_URL, miosaRegions, miosaSizes, usesDefaultAccountApi, miosaPauseCapabilities } from "./metadata";
+import type { RunnerRequestInit, RunnerTransport } from "@miosa/sdk";
+import { miosaCommandLimit, miosaLifetime, MIOSA_MAX_TIMEOUT_MS, baseUrlFromEnv, DEFAULT_BASE_URL, miosaRegions, miosaSizes, usesDefaultAccountApi, miosaPauseCapabilities, miosaSnapshotCapabilities } from "./metadata";
 import type { MiosaConfig, MiosaRuntime, MiosaRuntimeProfile } from "./metadata";
 
 export { DEFAULT_BASE_URL, MIOSA_SIZE_CONTRACTS, miosaMetadata } from "./metadata";
@@ -1105,6 +1106,229 @@ async function getRunnerClient(auth: MiosaAuth): Promise<MiosaRunnerClient> {
   return pending;
 }
 
+// ── Reaching a runner by its own hostname ───────────────────────────────────
+//
+// The pooled RunnerClient sends a sandbox's requests to one of the region's
+// addresses, picked by the tag -> address map this process has learned: from
+// the create that landed there, which only the creating process saw, or from
+// each address's own /healthz. A tag it cannot map goes to address 0, and so
+// do both of its 421 follows (address 0 is the SDK's last resort for a tag no
+// address claims), so a process that never learned where the owner is gets
+// `421 misdirected` naming the owner three times and gives up without the
+// request ever reaching it - a sandbox created by one process and first used
+// by another, as a gateway does.
+//
+// The owner's own name, `<tag>.run-<region>.<domain>`, resolves to exactly
+// that host - it exists so any plain HTTP client can reach a sandbox - so a
+// request sent to it by an ordinary fetch reaches the owner whatever this
+// process knows of the pool. runnerHostTransport does only that, for a
+// RunnerClient used only once the pooled one has been refused with a 421.
+
+/** One DNS label: the host tag in front of the region hostname. */
+const RUNNER_HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+// The pooled transport's deadline for a buffered request. A streamed one has
+// none there unless the caller sets one, and none here either.
+const RUNNER_HOST_REQUEST_TIMEOUT_MS = 30_000;
+
+/**
+ * The https URL of `path` on `authority`, which must be one host's own name
+ * under the region hostname. These requests carry the API key, so nothing a
+ * runner's answer names can send them anywhere else.
+ */
+function runnerHostUrl(
+  regionHostname: string,
+  authority: string,
+  path: string,
+): URL {
+  const host = authority.toLowerCase();
+  const suffix = `.${regionHostname.toLowerCase()}`;
+  const label = host.endsWith(suffix) ? host.slice(0, -suffix.length) : "";
+  if (RUNNER_HOST_LABEL.test(label) && path.startsWith("/")) {
+    const url = new URL(`https://${host}${path}`);
+    if (url.host === host && `${url.pathname}${url.search}` === path) return url;
+  }
+  throw new Error(
+    `MIOSA runner request refused: ${JSON.stringify(`${authority}${path}`)} is not a path on a host of ${regionHostname}`,
+  );
+}
+
+function runnerHostHeaders(response: Response): Record<string, string> {
+  const headers: Record<string, string> = {};
+  response.headers.forEach((value, key) => {
+    headers[key] = value;
+  });
+  return headers;
+}
+
+/**
+ * One request's fetch options and what ends it: the caller's signal, joined
+ * by hand (Node 18 has no AbortSignal.any), and a deadline of its own when it
+ * has one. `failure` says how it ended.
+ */
+function runnerHostCall(
+  url: URL,
+  init: RunnerRequestInit,
+  timeoutMs: number | undefined,
+) {
+  const controller = new AbortController();
+  const callerSignal = init.signal;
+  const onAbort = () => controller.abort();
+  if (callerSignal?.aborted) controller.abort();
+  else callerSignal?.addEventListener("abort", onAbort, { once: true });
+  let timedOut = false;
+  const timer =
+    timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs);
+  const stopDeadline = () => {
+    if (timer !== undefined) clearTimeout(timer);
+  };
+  const target = `${url.host}${url.pathname}`;
+  const request: RequestInit = {
+    method: init.method,
+    ...(init.headers !== undefined ? { headers: init.headers } : {}),
+    ...(init.body !== undefined ? { body: init.body } : {}),
+    signal: controller.signal,
+    // A runner does not redirect these routes, and the API key must not
+    // follow a redirect off the owner's host.
+    redirect: "error",
+  };
+  return {
+    request,
+    stopDeadline,
+    release: () => {
+      stopDeadline();
+      callerSignal?.removeEventListener("abort", onAbort);
+    },
+    failure: (error: unknown): Error => {
+      if (timedOut) {
+        return new Error(`runner request to ${target} timed out after ${timeoutMs}ms`);
+      }
+      if (callerSignal?.aborted) {
+        return new DOMException("runner request aborted", "AbortError");
+      }
+      const cause = (error as { cause?: unknown } | null)?.cause ?? error;
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      return Object.assign(
+        new Error(`runner request to ${target} failed: ${detail}`),
+        { cause: error },
+      );
+    },
+  };
+}
+
+/**
+ * A streamed response's body as text, decoded across chunk boundaries. The
+ * body is cancelled however reading stops, so a stream left early does not
+ * hold its connection open.
+ */
+async function* runnerHostChunks(
+  body: ReadableStream<Uint8Array> | null,
+  call: ReturnType<typeof runnerHostCall>,
+): AsyncIterableIterator<string> {
+  if (!body) {
+    call.release();
+    return;
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  try {
+    for (;;) {
+      let read: ReadableStreamReadResult<Uint8Array>;
+      try {
+        read = await reader.read();
+      } catch (error) {
+        throw call.failure(error);
+      }
+      if (read.done) break;
+      const text = decoder.decode(read.value, { stream: true });
+      if (text) yield text;
+    }
+    const tail = decoder.decode();
+    if (tail) yield tail;
+  } finally {
+    call.release();
+    reader.cancel().catch(() => undefined);
+  }
+}
+
+/**
+ * A RunnerTransport that sends each request to the host its `:authority`
+ * names, by that name, over fetch. It lists no addresses, so a RunnerClient
+ * on it probes nothing, and its 421 follow re-aims at the named host by name
+ * too. It never retries: a failure surfaces as is, since the request may
+ * already have reached the runner.
+ */
+function runnerHostTransport(): RunnerTransport {
+  return {
+    // Read back by RunnerClient.protocol only; nothing branches on it.
+    protocol: "h2",
+    prewarm: () => undefined,
+    addressCount: async () => 0,
+    ready: async () => undefined,
+    request: async (regionHostname, _addressIndex, authority, path, init) => {
+      const url = runnerHostUrl(regionHostname, authority, path);
+      const call = runnerHostCall(
+        url,
+        init,
+        init.timeoutMs ?? RUNNER_HOST_REQUEST_TIMEOUT_MS,
+      );
+      try {
+        const response = await fetch(url.href, call.request);
+        const body = await response.text();
+        return { status: response.status, headers: runnerHostHeaders(response), body };
+      } catch (error) {
+        throw call.failure(error);
+      } finally {
+        call.release();
+      }
+    },
+    streamRequest: async (regionHostname, _addressIndex, authority, path, init) => {
+      const url = runnerHostUrl(regionHostname, authority, path);
+      const call = runnerHostCall(url, init, init.timeoutMs);
+      let response: Response;
+      try {
+        response = await fetch(url.href, call.request);
+      } catch (error) {
+        call.release();
+        throw call.failure(error);
+      }
+      // As on the pooled transport, a deadline bounds the wait for headers.
+      call.stopDeadline();
+      return {
+        status: response.status,
+        headers: runnerHostHeaders(response),
+        chunks: runnerHostChunks(response.body, call),
+      };
+    },
+    close: async () => undefined,
+  };
+}
+
+const runnerHostClients = new Map<string, MiosaRunnerClient>();
+
+/**
+ * A RunnerClient on runnerHostTransport: the pooled client's requests,
+ * responses and errors, each sent to its sandbox's own host by name.
+ */
+function getRunnerHostClient(auth: MiosaAuth): MiosaRunnerClient {
+  const cacheKey = runnerClientCacheKey(auth);
+  let client = runnerHostClients.get(cacheKey);
+  if (!client) {
+    client = new RunnerClient({
+      apiKey: auth.apiKey,
+      ...(auth.runner?.baseDomain ? { baseDomain: auth.runner.baseDomain } : {}),
+      transport: runnerHostTransport(),
+    });
+    runnerHostClients.set(cacheKey, client);
+  }
+  return client;
+}
+
 /**
  * Closes every cached RunnerClient and forgets it. Mirrors
  * closeMiosaConnections() for the control-plane pool; mainly for tests and
@@ -1113,6 +1337,8 @@ async function getRunnerClient(auth: MiosaAuth): Promise<MiosaRunnerClient> {
 export async function closeMiosaRunnerConnections(): Promise<void> {
   const pending = [...runnerClients.values()];
   runnerClients.clear();
+  // These hold no connections of their own: fetch pools and closes them.
+  runnerHostClients.clear();
   await Promise.all(
     pending.map(async (clientPromise) => {
       try {
@@ -1212,13 +1438,14 @@ async function waitForRunnerReady(
  * on response headers), so it is the only runner exec that can outlive
  * 30s. The caller's own budget still binds: the server-side `timeout`
  * enforces it, and the client deadline here stops a wedged stream at
- * budget + slack.
+ * budget + slack. `signal`, when given, ends the stream's request.
  */
 async function execOnRunner(
   client: MiosaRunnerClient,
   sandboxId: string,
   command: string,
   options?: RunCommandOptions,
+  signal?: AbortSignal,
 ): Promise<MiosaExecResult> {
   // A create-then-exec sequence reaches here while the sandbox is still
   // launching; without the wait the exec's stream dies in the server-side
@@ -1230,6 +1457,7 @@ async function execOnRunner(
     ...(options?.timeout !== undefined
       ? { timeout: Math.ceil(options.timeout / 1000) }
       : {}),
+    ...(signal !== undefined ? { signal } : {}),
   });
 
   const stdout: string[] = [];
@@ -1252,13 +1480,20 @@ async function execOnRunner(
       break;
     }
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
-    const raced = await Promise.race([
-      iterator.next(),
-      new Promise<typeof STALLED>((resolve) => {
-        stallTimer = setTimeout(() => resolve(STALLED), remaining);
-      }),
-    ]);
-    if (stallTimer !== undefined) clearTimeout(stallTimer);
+    // Cleared on a refusal too: the first `next()` sends the request and
+    // throws the runner's refusal, which would leave the timer running for
+    // the command's whole budget.
+    let raced: Awaited<ReturnType<typeof iterator.next>> | typeof STALLED;
+    try {
+      raced = await Promise.race([
+        iterator.next(),
+        new Promise<typeof STALLED>((resolve) => {
+          stallTimer = setTimeout(() => resolve(STALLED), remaining);
+        }),
+      ]);
+    } finally {
+      if (stallTimer !== undefined) clearTimeout(stallTimer);
+    }
     if (raced === STALLED) {
       stalled = true;
       break;
@@ -1346,6 +1581,115 @@ function isRunnerNotOwnedError(error: unknown): boolean {
   );
 }
 
+/** A runner's own 421 misdirected, not the account API's 421 USE_HOST_TRANSFER_URL. */
+function isRunnerMisdirect(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    !(error instanceof MiosaApiError) &&
+    (error as { status?: unknown }).status === 421
+  );
+}
+
+/**
+ * True for a runner's 421 that the pooled client's own follows could not
+ * place, for a sandbox that does live on a runner: the 421 named the runner
+ * that owns it, or this process recorded the sandbox as regional. A runner
+ * answers 421 when it refuses a request before acting on it - which is why
+ * the SDK re-sends even exec after one, and why RFC 9110 (15.5.20) lets a
+ * client retry it, non-idempotent or not, over another connection - so the
+ * request can go again, to the owner's own hostname. A 421 that names no
+ * owner, for a sandbox not known to be regional, keeps its meaning: not on a
+ * runner (isRunnerNotOwnedError).
+ */
+function isUnplacedRunnerMisdirect(error: unknown, sandboxId: string): boolean {
+  return (
+    isRunnerMisdirect(error) &&
+    (Boolean((error as { runnerUrl?: unknown }).runnerUrl) ||
+      sandboxTransport.get(sandboxId) === "regional")
+  );
+}
+
+// How many times a request the pooled client could not place goes to the
+// owner's own hostname, the pause growing by RUNNER_HOST_RETRY_MS each time.
+// Only another 421 - a refusal before anything ran - sends it again.
+const RUNNER_HOST_ATTEMPTS = 3;
+const RUNNER_HOST_RETRY_MS = 250;
+
+/**
+ * Sends a request the pooled client could not place to the owning runner by
+ * its own hostname. `send` gets a signal that ends with its attempt, so a
+ * stream it stopped reading is closed rather than left open.
+ */
+async function viaRunnerHost<T>(
+  auth: MiosaAuth,
+  send: (client: MiosaRunnerClient, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const client = getRunnerHostClient(auth);
+  for (let attempt = 1; ; attempt++) {
+    const attemptDone = new AbortController();
+    try {
+      return await send(client, attemptDone.signal);
+    } catch (error) {
+      if (!isRunnerMisdirect(error) || attempt >= RUNNER_HOST_ATTEMPTS) throw error;
+    } finally {
+      attemptDone.abort();
+    }
+    await new Promise((resolve) => setTimeout(resolve, RUNNER_HOST_RETRY_MS * attempt));
+  }
+}
+
+/**
+ * Runs a command the pooled runner refused, when the refusal came before
+ * anything ran: a 404, or a 421 misdirect.
+ *
+ * A handle from getById/list for a sandbox created in another process carries
+ * no recorded origin, so it defaults to the regional endpoint. A refusal there
+ * means that endpoint does not own the sandbox, so the account API - which
+ * serves every sandbox the regional endpoint declined - takes the command. A
+ * 421 names a runner even for an id no runner owns: the account API's ids
+ * start with any character, and only a real runner's `<tag>.run-<region>`
+ * hostname resolves. So a 421 alone doesn't prove the sandbox lives on a
+ * runner. The account API answering is what proves it owns the sandbox, and
+ * the origin is learned so later calls on this handle and id go there
+ * directly. If the account API answers 404 as well, nothing is learned: the
+ * handle stays on the runner, and a later command can succeed once a regional
+ * sandbox still attaching is attached.
+ *
+ * A 421 that names the sandbox's runner, or any 421 for a sandbox recorded as
+ * regional, then goes to that runner by its own hostname (`onRunnerHost`).
+ * Anything else is thrown as it came: it may have run.
+ */
+async function execAfterRunnerRefusal(
+  sandbox: MiosaSandbox,
+  refusal: unknown,
+  body: Record<string, unknown>,
+  onRunnerHost: () => Promise<MiosaExecResult>,
+): Promise<MiosaExecResult> {
+  const sandboxId = sandbox.record.id;
+  const notOwned = isRunnerNotOwnedError(refusal) || isRunnerMisdirect(refusal);
+  if (notOwned && sandboxTransport.get(sandboxId) !== "regional") {
+    try {
+      const response = await miosaRequest<{ data: MiosaExecResult }>(
+        sandbox,
+        "POST",
+        `/sandboxes/${sandboxId}/exec`,
+        body,
+      );
+      sandboxTransport.set(sandboxId, "account");
+      sandbox.runner = undefined;
+      return response.data ?? {};
+    } catch (accountError) {
+      if (!isNotFoundError(accountError) || !isUnplacedRunnerMisdirect(refusal, sandboxId)) {
+        throw accountError;
+      }
+    }
+  } else if (!isUnplacedRunnerMisdirect(refusal, sandboxId)) {
+    throw refusal;
+  }
+  return onRunnerHost();
+}
+
 /** The control plane and the runner both refuse a destroy while another
  * lifecycle operation (create, exec, stop, snapshot) is still running on
  * the sandbox. The refusal comes back as code/message `SANDBOX_BUSY` on
@@ -1368,6 +1712,55 @@ function isSandboxBusyError(error: unknown): boolean {
 // into a clean teardown instead of a leaked sandbox.
 const DESTROY_BUSY_BUDGET_MS = 60_000;
 const DESTROY_BUSY_INTERVAL_MS = 2_000;
+
+/** MIOSA refuses an exec that arrives while another command still holds the
+ * sandbox: "another command is executing in this sandbox; retry shortly",
+ * with no documented code, or SANDBOX_BUSY. It happens most in a sandbox's
+ * first moments, while a client's own setup command is still running. Both
+ * endpoints send the refusal before the command starts (the runner as the
+ * exec stream's HTTP status, the account API as the exec's), so the command
+ * can be sent again. */
+function isExecBusyRefusal(error: unknown): boolean {
+  if (isSandboxBusyError(error)) return true;
+  const message =
+    typeof error === "object" && error !== null
+      ? (error as { message?: unknown }).message
+      : undefined;
+  return (
+    typeof message === "string" && /another command is executing/i.test(message)
+  );
+}
+
+// How long an exec keeps sending a command MIOSA refused as busy, and the
+// waits between tries: 250ms, then twice as long each time, at most 2s.
+// Never longer than the command's own timeout: a caller who gives a command
+// 5s doesn't wait 30s for it to start.
+const EXEC_BUSY_BUDGET_MS = 30_000;
+const EXEC_BUSY_FIRST_WAIT_MS = 250;
+const EXEC_BUSY_MAX_WAIT_MS = 2_000;
+
+/** Runs `attempt`, and runs it again while MIOSA refuses it as busy, until
+ * `budgetMs` has passed. Any other failure, and the last refusal, is thrown
+ * as it came. */
+async function sendWhileBusy<T>(
+  attempt: () => Promise<T>,
+  budgetMs: number,
+): Promise<T> {
+  const deadline = Date.now() + budgetMs;
+  let wait = EXEC_BUSY_FIRST_WAIT_MS;
+  for (;;) {
+    try {
+      return await attempt();
+    } catch (error) {
+      const remaining = deadline - Date.now();
+      if (!isExecBusyRefusal(error) || remaining <= 0) throw error;
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(wait, remaining)),
+      );
+      wait = Math.min(wait * 2, EXEC_BUSY_MAX_WAIT_MS);
+    }
+  }
+}
 
 function resolveAuth(config: MiosaConfig): MiosaAuth {
   const apiKey =
@@ -2052,8 +2445,9 @@ async function execInSandbox(
   if (options?.timeout !== undefined)
     body.timeout = Math.ceil(options.timeout / 1000);
 
-  try {
-    let result: MiosaExecResult;
+  // A refusal can move the handle to the account API (execAfterRunnerRefusal),
+  // so each try picks its endpoint afresh.
+  const execOnce = async (): Promise<MiosaExecResult> => {
     if (sandbox.runner) {
       // wait/wait_timeout_ms (body, above) are accepted from the caller but
       // intentionally dropped here, not forwarded: on the runner, create
@@ -2065,54 +2459,37 @@ async function execInSandbox(
       // Everything else about the request (path, auth, response body) is
       // the same contract as the control plane (C2).
       const client = await getRunnerClient(sandbox);
-      try {
-        // Streamed, not buffered: the buffered exec dies on the transport's
-        // 30s request deadline whatever the command's own timeout is.
-        result = await execOnRunner(
-          client,
-          sandbox.record.id,
-          fullCommand,
-          options,
-        );
-      } catch (error) {
-        // A handle from getById/list for a sandbox created in another
-        // process carries no recorded origin, so it defaults to the regional
-        // endpoint. A 404 there means that endpoint does not own the sandbox
-        // and ran nothing, so the account API - which serves every sandbox
-        // the regional endpoint declined - can take the command. Learn the
-        // origin so later calls on this handle and id go there directly. A
-        // sandbox recorded as regional never takes this path.
-        if (
-          !isRunnerNotOwnedError(error) ||
-          sandboxTransport.get(sandbox.record.id) === "regional"
-        ) {
-          throw error;
-        }
-        const response = await miosaRequest<{ data: MiosaExecResult }>(
-          sandbox,
-          "POST",
-          `/sandboxes/${sandbox.record.id}/exec`,
-          body,
-        );
-        // The account API answering is what proves it owns the sandbox: a
-        // regional sandbox still attaching 404s on the runner too, so
-        // caching "account" on that signal alone would misroute every later
-        // command on this handle even after the sandbox attaches. If this
-        // request 404s as well nothing is learned - the handle stays on the
-        // runner and a later command can succeed once attach completes.
-        sandboxTransport.set(sandbox.record.id, "account");
-        sandbox.runner = undefined;
-        result = response.data ?? {};
-      }
-    } else {
-      const response = await miosaRequest<{ data: MiosaExecResult }>(
-        sandbox,
-        "POST",
-        `/sandboxes/${sandbox.record.id}/exec`,
-        body,
+      // Streamed, not buffered: the buffered exec dies on the transport's
+      // 30s request deadline whatever the command's own timeout is.
+      return execOnRunner(
+        client,
+        sandbox.record.id,
+        fullCommand,
+        options,
+      ).catch((refusal: unknown) =>
+        execAfterRunnerRefusal(sandbox, refusal, body, () =>
+          viaRunnerHost(sandbox, (hostClient, signal) =>
+            execOnRunner(hostClient, sandbox.record.id, fullCommand, options, signal),
+          ),
+        ),
       );
-      result = response.data ?? {};
     }
+    const response = await miosaRequest<{ data: MiosaExecResult }>(
+      sandbox,
+      "POST",
+      `/sandboxes/${sandbox.record.id}/exec`,
+      body,
+    );
+    return response.data ?? {};
+  };
+
+  const ownTimeout = options?.timeout;
+  const busyBudgetMs =
+    ownTimeout !== undefined && ownTimeout > 0
+      ? Math.min(ownTimeout, EXEC_BUSY_BUDGET_MS)
+      : EXEC_BUSY_BUDGET_MS;
+  try {
+    const result = await sendWhileBusy(execOnce, busyBudgetMs);
     return {
       stdout: result.stdout ?? "",
       stderr: result.stderr ?? "",
@@ -3026,7 +3403,13 @@ const createMiosaProvider = defineProvider<
           const rAuth = regionalAuth(config, auth);
           const client = await getRunnerClient(rAuth);
           try {
-            const runnerRecord = await client.get(sandboxId);
+            const runnerRecord = await client
+              .get(sandboxId)
+              .catch((error: unknown) => {
+                // As in execInSandbox: ask the owner by name.
+                if (!isUnplacedRunnerMisdirect(error, sandboxId)) throw error;
+                return viaRunnerHost(rAuth, (hostClient) => hostClient.get(sandboxId));
+              });
             const id = runnerRecord.instance_id || sandboxId;
             sandboxTransport.set(id, "regional");
             const record: MiosaSandboxRecord = {
@@ -3695,21 +4078,7 @@ const createMiosaProvider = defineProvider<
     // request; an unrecorded id's 404 gets the same remedy appended while
     // keeping its NOT_FOUND status (the sandbox may simply be missing).
     snapshot: {
-      // Native SOMA XFS reflink COW snapshots (and Firecracker checkpoints)
-      // on the account API (runnerMode: false): POST /sandboxes/:id/snapshots.
-      // Declaring createOptions: { runnerMode: false } ensures callers that
-      // apply snapshot.capabilities.createOptions create snapshotable sandboxes
-      // on the account API without overriding runtime (so SOMA remains default
-      // and explicit Firecracker callers keep runtime: "firecracker").
-      capabilities: {
-        scope: "rootfs",
-        memory: true,
-        destroysSource: false,
-        source: "kept",
-        fork: true,
-        readiness: "immediate",
-        createOptions: { runnerMode: false },
-      },
+      capabilities: miosaSnapshotCapabilities,
       // Native SOMA XFS reflink checkpoints (synchronous status="ready") & Firecracker fallback:
       // POST /sandboxes/:id/snapshots
       create: async (

@@ -17,6 +17,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 export interface ModalConfig {
@@ -95,8 +96,13 @@ const MODAL_GPU_NAMES: Readonly<Partial<Record<GpuModel, string>>> = {
  * Up to 8 GPUs per Sandbox, 4 for A10 (https://modal.com/docs/guide/gpu). CPU and
  * memory are requested apart from the GPU.
  */
+// https://modal.com/docs/guide/vm-sandboxes: VM Sandboxes are CPU-only; GPU
+// Sandboxes run on gVisor, which a GPU create picks unless `runtime` says otherwise.
 export const modalGpus: InstanceGpuResolver<ModalConfig> = {
-  support: () => ({
+  support: (_config, options) => (options as { runtime?: unknown } | undefined)?.runtime === 'vm' ? {
+    offerings: [],
+    reason: 'Modal runs GPU Sandboxes only on gVisor; runtime "vm" is CPU-only. Leave runtime unset or use "gvisor".',
+  } : ({
     offerings: (Object.keys(MODAL_GPU_NAMES) as GpuModel[]).map((model): InstanceGpuOffering => ({
       model,
       counts: model === 'a10' ? [1, 2, 4] : [1, 2, 4, 8],
@@ -167,6 +173,22 @@ export const modalSizes: InstanceSizeResolver<ModalConfig> = (_config, profile, 
 };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * `snapshotFilesystem` images the whole container rootfs (incl. /tmp and
+ * $HOME, not mounted volumes); processes don't carry over and the source
+ * keeps running.
+ */
+export const modalSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false };
+
+/**
+ * create's `image` boots any public OCI image (`provider.sandbox.ociImages`):
+ * `client.images.fromRegistry(ref)` resolves the ref before `sandboxes.create`.
+ */
+export const modalOciImages = true;
+
+/**
  * The provider's declarations for a config, matching `modal(config)`: `sizes`,
  * `regions`, `gpus` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -176,13 +198,15 @@ export function modalMetadata(config: ModalConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly gpus: InstanceGpuManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly ociImages?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'modal',
     sizes: createInstanceSizeManager(config, modalSizes),
     regions: createRegionManager(config, modalRegions),
     gpus: createInstanceGpuManager(config, modalGpus),
-    sandbox: { lifetime: { ...modalLifetime, extendable: false }, commandLimit: modalCommandLimit },
+    sandbox: { lifetime: { ...modalLifetime, extendable: false }, commandLimit: modalCommandLimit, ociImages: modalOciImages },
+    snapshot: { capabilities: modalSnapshotCapabilities },
   };
 }

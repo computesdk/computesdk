@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError, lifetimeForPlan } from '@computesdk/provider';
-import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from '@computesdk/provider';
+import type { InstanceSizeManager, InstanceSizeResolver, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities, SnapshotCapabilities } from '@computesdk/provider';
 
 export interface BoatPreviewDefaults {
   public?: boolean;
@@ -97,6 +97,24 @@ export const boatPauseCapabilities: PauseCapabilities = { memory: false };
 export const boatCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A named snapshot saves the disk, not process memory, and `create({ snapshotId })` boots it
+ * through `from` (round-tripped live Nov 23: a file under /home/user survived into the new
+ * box; `integration.test.ts` checks the same). /tmp is not kept. `saveSnapshot` polls until the snapshot is `ready`, the source keeps running, and one
+ * name boots any number of sandboxes: templates are the same named snapshots.
+ */
+export const boatSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false, source: 'kept', excludes: ['/tmp'], fork: true };
+
+/**
+ * Overlapping `runCommand` calls run side by side (`provider.sandbox.concurrentCommands`):
+ * each foreground command starts detached and follows its own output stream. Seen Nov 23:
+ * three overlapping 4 s commands finished together in ~5 s.
+ */
+export const boatConcurrentCommands = true;
+
+/**
  * The provider's declarations for a config, matching `boat(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without `@boatdev/sdk`.
@@ -105,12 +123,14 @@ export function boatMetadata(config: BoatMetadataConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities; readonly concurrentCommands?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'boat',
     sizes: createInstanceSizeManager(config, boatSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...boatLifetimeFor(config), extendable: true }, commandLimit: boatCommandLimit, pause: boatPauseCapabilities },
+    sandbox: { lifetime: { ...boatLifetimeFor(config), extendable: true }, commandLimit: boatCommandLimit, pause: boatPauseCapabilities, concurrentCommands: boatConcurrentCommands },
+    snapshot: { capabilities: boatSnapshotCapabilities },
   };
 }

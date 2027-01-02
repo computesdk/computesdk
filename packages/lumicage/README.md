@@ -71,7 +71,7 @@ interface LumiCageConfig {
   apiKey?: string;
   /** Domain, default 'lumicage.dev'. Falls back to LUMICAGE_DOMAIN. */
   domain?: string;
-  /** Template to boot per standard sizeClass (the template fixes CPU and memory). */
+  /** Template to boot per standard sizeClass (defaults to platform public `base-xs`..`base-xl`). */
   sizeTemplates?: Partial<Record<InstanceSizeClass, string>>;
   /** Sandbox lifetime in milliseconds (default 300000; at most 1 h on Base, 24 h on Pro) */
   timeout?: number;
@@ -120,14 +120,24 @@ const url = await sandbox.getUrl({ port: 3000 });
 
 ## Standard sizes
 
-A LumiCage template fixes CPU and memory, so `sizeClass` boots the template you configure for that size in `sizeTemplates`; sizes without one are `unconfigured`. With `templateId` or `snapshotId`, `sizeClass` is `unsupported`; with native `cpuCount` or `memoryMB` it is a `conflict`.
+A LumiCage template fixes CPU and memory, so each standard `sizeClass` boots a platform-provided public `base-*` template by default:
+
+| `sizeClass` | Template | vCPU / Memory | Plan |
+| --- | --- | --- | --- |
+| `xs` | `base-xs` | 1 vCPU / 1 GiB | Base & Pro |
+| `sm` | `base-sm` | 1 vCPU / 2 GiB | Base & Pro |
+| `md` | `base-md` | 2 vCPU / 4 GiB | Base & Pro |
+| `lg` | `base-lg` | 4 vCPU / 8 GiB | Base & Pro |
+| `xl` | `base-xl` | 8 vCPU / 16 GiB | Pro only (rejected on Base) |
+
+Override any tier (or add custom templates for other tiers) via `sizeTemplates`. With `templateId` or `snapshotId`, `sizeClass` is `unsupported`; with native `cpuCount` or `memoryMB` it is a `conflict`.
 
 ```typescript
-const sdk = lumicage({ sizeTemplates: { md: 'my-2cpu-4gb' } }); // a template you built at 2 vCPU / 4 GiB
-const sandbox = await sdk.sandbox.create({ sizeClass: 'md' });
+const sdk = lumicage({ apiKey: process.env.LUMICAGE_API_KEY });
+const sandbox = await sdk.sandbox.create({ sizeClass: 'md' }); // boots public `base-md` (2 vCPU / 4 GiB)
 ```
 
-The CPU and memory a sandbox may have depend on the account's plan ([limits and billing](https://lumicage.com/docs/limits-and-billing)).
+`xl` requires a Pro account (Base accounts cap at 4 vCPU / 8 GiB and reject `base-xl` at creation time — see [limits and billing](https://lumicage.com/docs/limits-and-billing)).
 
 ## Limitations
 

@@ -129,7 +129,7 @@ describe('streamCommandViaProcess', () => {
     })
 
     expect(fake.process.kill).toHaveBeenCalled()
-    expect(result.exitCode).toBe(TIMEOUT_EXIT_CODE)
+    expect(result).toMatchObject({ exitCode: TIMEOUT_EXIT_CODE, timedOut: true })
   })
 
   it('returns at the deadline even when the kill never answers', async () => {
@@ -139,7 +139,7 @@ describe('streamCommandViaProcess', () => {
       timeout: 10,
       onStdout: () => {}
     })
-    expect(result.exitCode).toBe(TIMEOUT_EXIT_CODE)
+    expect(result).toMatchObject({ exitCode: TIMEOUT_EXIT_CODE, timedOut: true })
   })
 
   it('does not call a finished command timed out when its status is slow', async () => {
@@ -155,7 +155,9 @@ describe('streamCommandViaProcess', () => {
     })
     fake.exit(0)
 
-    await expect(running).resolves.toMatchObject({ exitCode: 0 })
+    const result = await running
+    expect(result.exitCode).toBe(0)
+    expect(result.timedOut).toBeUndefined()
   })
 
   it('throws, keeping the provider error, when the process could not be started', async () => {

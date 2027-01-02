@@ -432,7 +432,7 @@ export async function runCommandViaShell(
     if (clientDeadline !== undefined && Date.now() > clientDeadline) {
       await job.kill('SIGKILL').catch(() => {});
       const status = job.snapshot({ state: 'exited', exitCode: TIMEOUT_EXIT_CODE, signal: 'SIGKILL', timedOut: true, size: 0, pid: job.pid, records: [] });
-      return { stdout: status.stdout, stderr: status.stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startedAt };
+      return { stdout: status.stdout, stderr: status.stderr, exitCode: TIMEOUT_EXIT_CODE, durationMs: Date.now() - startedAt, timedOut: true };
     }
     try {
       const { read, settled } = await job.catchUp(MAX_LONG_POLL_MS, true);
@@ -444,6 +444,7 @@ export async function runCommandViaShell(
           stderr: result.stderr,
           exitCode: read.timedOut ? TIMEOUT_EXIT_CODE : result.exitCode,
           durationMs: result.durationMs,
+          ...(read.timedOut ? { timedOut: true } : {}),
         };
       }
     } catch (error) {

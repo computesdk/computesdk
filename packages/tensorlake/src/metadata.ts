@@ -6,7 +6,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager, InstanceSizeError, instanceSizeMemoryFloorMiB, lifetimeForPlan } from "@computesdk/provider";
-import type { InstanceSizeResolver, InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities } from "@computesdk/provider";
+import type { InstanceSizeResolver, InstanceSizeManager, DeclaredCommandLimit, LifetimeCapabilities, RegionManager, PauseCapabilities, SnapshotCapabilities } from "@computesdk/provider";
 
 export interface TensorlakeConfig {
   /** Tensorlake API key — falls back to TENSORLAKE_API_KEY environment variable */
@@ -85,6 +85,22 @@ export function tensorlakeLifetimeFor(config: TensorlakeConfig = {}) {
 export const tensorlakeCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * checkpoint() defaults to a filesystem checkpoint: the whole disk
+ * (/tmp and $HOME included) is restored, processes are not, and the
+ * source keeps running.
+ */
+export const tensorlakeSnapshotCapabilities: SnapshotCapabilities = { scope: "rootfs", memory: false, destroysSource: false };
+
+/**
+ * Overlapping `runCommand` calls run side by side (`provider.sandbox.concurrentCommands`):
+ * each is its own process, started through the management API.
+ */
+export const tensorlakeConcurrentCommands = true;
+
+/**
  * The provider's declarations for a config, matching `tensorlake(config)`: `sizes`,
  * `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -93,12 +109,14 @@ export function tensorlakeMetadata(config: TensorlakeConfig = {}): {
   readonly name: string;
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
-  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities };
+  readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit; readonly pause?: PauseCapabilities; readonly concurrentCommands?: true };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: "tensorlake",
     sizes: createInstanceSizeManager(config, tensorlakeSizes),
     regions: createRegionManager(config),
-    sandbox: { lifetime: { ...tensorlakeLifetimeFor(config), extendable: false }, commandLimit: tensorlakeCommandLimit, pause: tensorlakePauseCapabilities },
+    sandbox: { lifetime: { ...tensorlakeLifetimeFor(config), extendable: false }, commandLimit: tensorlakeCommandLimit, pause: tensorlakePauseCapabilities, concurrentCommands: tensorlakeConcurrentCommands },
+    snapshot: { capabilities: tensorlakeSnapshotCapabilities },
   };
 }

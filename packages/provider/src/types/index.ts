@@ -32,6 +32,7 @@ export type {
   LifetimeCapabilities,
   DeclaredLifetime,
   DeclaredCommandLimit,
+  DockerCapabilities,
 } from 'computesdk';
 
 // Deprecated Sandbox* aliases for backwards compatibility

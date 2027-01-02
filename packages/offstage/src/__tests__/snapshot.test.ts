@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { offstage } from '../index';
+import { offstageMetadata } from '../metadata';
 import { failure, json, startApi, until, type FakeApi } from './fake-api';
 
 const SOURCE = 'sbx_source';
@@ -24,6 +25,7 @@ describe('Offstage snapshots (local API)', () => {
       scope: 'volume', path: '.', source: 'kept', destroysSource: false,
       memory: false, fork: true, readiness: 'eventual',
     });
+    expect(offstageMetadata().snapshot.capabilities).toEqual(snapshots.capabilities);
     api.reply(json(201, SNAP), json(200, SNAP), json(200, { snapshots: [SNAP, { ...SNAP, id: 'snp_two' }] }), { status: 204 });
     const result = await snapshots.create(SOURCE, { name: 'build', scope: 'full' });
     expect(result).toMatchObject({

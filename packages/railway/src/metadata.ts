@@ -13,6 +13,7 @@ import type {
   LifetimeCapabilities,
   RegionManager,
   RegionResolver,
+  SnapshotCapabilities,
 } from '@computesdk/provider';
 
 /**
@@ -64,6 +65,15 @@ export const railwayLifetime = { unbounded: true } as const;
 export const railwayCommandLimit: DeclaredCommandLimit = { unknown: true };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * A checkpoint copies the sandbox's whole disk while the source keeps
+ * running; a sandbox booted from it starts fresh, so processes are not kept.
+ */
+export const railwaySnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `railway(config)`: `sizes`,
  * `regions` and `sandbox.lifetime`, built the same way `defineProvider` builds
  * them, without the SDK.
@@ -73,11 +83,13 @@ export function railwayMetadata(config: RailwayConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'railway',
     sizes: createInstanceSizeManager(config, railwaySizes),
     regions: createRegionManager(config, railwayRegions),
     sandbox: { lifetime: { ...railwayLifetime, extendable: false }, commandLimit: railwayCommandLimit },
+    snapshot: { capabilities: railwaySnapshotCapabilities },
   };
 }

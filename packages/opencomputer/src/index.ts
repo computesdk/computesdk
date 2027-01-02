@@ -5,7 +5,7 @@
  * through the ComputeSDK provider interface.
  */
 
-import { opencomputerCommandLimit, opencomputerLifetime, opencomputerPauseCapabilities } from './metadata';
+import { opencomputerCommandLimit, opencomputerLifetime, opencomputerPauseCapabilities, opencomputerSnapshotCapabilities } from './metadata';
 import { defineProvider } from '@computesdk/provider';
 import type { OpenComputerConfig } from './metadata';
 export { opencomputerMetadata } from './metadata';
@@ -469,6 +469,7 @@ const _provider = defineProvider<OpenComputerNativeSandbox, OpenComputerConfig, 
     },
 
     snapshot: {
+      capabilities: opencomputerSnapshotCapabilities,
       create: async (config: OpenComputerConfig, sandboxId: string, options?: CreateSnapshotOptions) => {
         const Sandbox = await loadSandbox();
         const sandbox = await Sandbox.connect(sandboxId, baseOpts(config));

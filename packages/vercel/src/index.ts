@@ -11,6 +11,8 @@ import { vercelCommandLimit,
   vercelLifetimeFor,
   vercelRegions,
   vercelPauseCapabilities,
+  vercelSnapshotCapabilities,
+  vercelConcurrentCommands,
 } from './metadata';
 import type { VercelConfig } from './metadata';
 
@@ -320,6 +322,7 @@ export const vercel = (config: VercelConfig & ProcessRuntimeOptions = {}) => def
       lifetime: vercelLifetimeFor(config),
 
       commandLimit: vercelCommandLimit,
+      concurrentCommands: vercelConcurrentCommands,
       // extendTimeout "Extend[s] the timeout of the sandbox by the specified duration" (@vercel/sandbox
       // dist/sandbox.d.ts), so the session's deadline (deadlineOf) moves `ms` later; Vercel refuses more than the
       // plan allows. Without a running session there is no deadline, and extendTimeout would resume a stopped sandbox.
@@ -432,10 +435,7 @@ export const vercel = (config: VercelConfig & ProcessRuntimeOptions = {}) => def
           : await VercelSnapshot.get({ snapshotId, token: creds.token, teamId: creds.teamId, projectId: creds.projectId });
         await snapshot.delete();
       },
-      // The whole rootfs (/tmp, $HOME, /etc, ...) is restored; processes are
-      // not. Snapshotting stops the source (it still exists and needs
-      // destroying); its next call starts a new session from the snapshot.
-      capabilities: { scope: 'rootfs', memory: false, destroysSource: true, source: 'stopped' },
+      capabilities: vercelSnapshotCapabilities,
     },
 
     template: {

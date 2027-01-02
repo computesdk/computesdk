@@ -318,6 +318,27 @@ describe('quiet and verbose output', () => {
     }
   });
 
+  it('create --os sends the standard OS and refuses anything else before a request', async () => {
+    post.mockResolvedValue({ sandbox });
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const create = (...args: string[]) => buildProgram().parseAsync(['sandboxes', 'create', '-q', '--no-use', ...args], { from: 'user' });
+    try {
+      await create('--os', 'macos');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { os: 'macos' });
+      await create('--os', ' MacOS ', '--provider', 'tuist');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['tuist'], os: 'macos' });
+      await create('--os', 'Windows', '--provider', 'aws-ec2');
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['aws-ec2'], os: 'windows' });
+      post.mockClear();
+      for (const value of ['darwin', 'win32', 'mac']) await create('--os', value).catch(() => undefined);
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+  });
+
 
   it('create --managed / --byok override the router mode for one create; --order stays hidden', async () => {
     const out = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -340,6 +361,9 @@ describe('quiet and verbose output', () => {
       const help = sandboxes.commands.find((c) => c.name() === 'create')!.helpInformation();
       expect(help).toContain('--managed');
       expect(help).not.toContain('--order');
+      // Both spellings, and a Mac's own rule: no --size gets the smallest Mac, not medium.
+      expect(help).toContain('large (lg)');
+      expect(help.replace(/\s+/g, ' ')).toContain('smallest Mac');
     } finally {
       out.mockRestore();
       err.mockRestore();
@@ -361,6 +385,16 @@ describe('quiet and verbose output', () => {
       post.mockResolvedValueOnce({ sandbox });
       await buildProgram().parseAsync(['new', 'daytona', '--e2b', '--managed', '--size', 'large', '-q', '--no-use'], { from: 'user' });
       expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { only: ['daytona', 'e2b'], byok: 'off', size: 'large' });
+      // Either spelling, in any case, is sent by the platform's name; an unknown size never reaches the API.
+      post.mockResolvedValueOnce({ sandbox });
+      await buildProgram().parseAsync(['new', '--size', 'lg', '-q', '--no-use'], { from: 'user' });
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { size: 'large' });
+      post.mockResolvedValueOnce({ sandbox });
+      await buildProgram().parseAsync(['sandboxes', 'create', '--size', 'XL', '-q', '--no-use'], { from: 'user' });
+      expect(post).toHaveBeenLastCalledWith('/api/v1/sandboxes', { size: 'xlarge' });
+      post.mockClear();
+      await buildProgram().parseAsync(['sandboxes', 'create', '--size', 'huge', '-q', '--no-use'], { from: 'user' }).catch(() => undefined);
+      expect(post).not.toHaveBeenCalled();
       post.mockClear();
       await buildProgram().parseAsync(['new', '--vercel', '--provider', 'e2b', '-q', '--no-use'], { from: 'user' }).catch(() => undefined);
       expect(post).not.toHaveBeenCalled();
@@ -484,6 +518,49 @@ describe('quiet and verbose output', () => {
     }
   });
 
+  it('sandboxes options --os macos asks for Mac providers and lists Mac sizes smallest first', async () => {
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      fakeClient.get.mockResolvedValueOnce({
+        byokMode: 'first',
+        options: [
+          { account: 'managed', provider: 'namespace', sizes: [
+            // A size this CLI doesn't know, listed first.
+            { name: '4xlarge', label: '64 vCPU', rate: { usd: 2.4, per: 'hour' } },
+            { name: '2xlarge', label: '16 vCPU', rate: { usd: 0.6, per: 'hour' } },
+            { name: 'large', label: '6 vCPU', rate: { usd: 0.2, per: 'hour' } },
+            { name: 'xlarge', label: '12 vCPU', rate: null },
+          ] },
+          { account: 'managed', provider: 'offstage', sizes: [{ name: 'default', label: "the provider's Mac", rate: { usd: 0.3, per: 'hour' } }] },
+        ],
+      });
+      await buildProgram().parseAsync(['sandboxes', 'options', '--os', 'macos'], { from: 'user' });
+      expect(fakeClient.get).toHaveBeenLastCalledWith('/api/v1/sandboxes/options', { os: 'macos' });
+      const text = out.mock.calls.map((c) => String(c[0])).join('\n');
+      // Columns run large, xlarge, 2xlarge, then the unknown 4xlarge: it never sorts ahead of the rest.
+      expect(text).toMatch(/Provider\s+Account\s+large\s+xlarge\s+2xlarge\s+4xlarge/);
+      expect(text).toMatch(/namespace\s+managed\s+\$0\.2\/h\s+—\s+\$0\.6\/h\s+\$2\.4\/h/);
+      expect(text).toContain('default size $0.3/h');
+    } finally {
+      out.mockRestore();
+    }
+  });
+
+  it('sandboxes options refuses an unknown --os before any request', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    try {
+      fakeClient.get.mockClear();
+      await buildProgram().parseAsync(['sandboxes', 'options', '--os', 'beos'], { from: 'user' }).catch(() => undefined);
+      expect(fakeClient.get).not.toHaveBeenCalled();
+      expect(err.mock.calls.map((c) => String(c[0])).join('\n')).toContain('--os must be linux, macos or windows');
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      err.mockRestore();
+      exit.mockRestore();
+    }
+  });
+
   it('new --list with provider names is a usage error and creates nothing', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
@@ -569,6 +646,21 @@ describe('quiet and verbose output', () => {
       expect(line1).toContain('medium');
       expect(line1).toContain('$0.12/h');
       expect(String(out.mock.calls[1]?.[0])).toContain('label: my-app');
+    } finally {
+      out.mockRestore();
+    }
+  });
+
+  it('the compact line says macOS for a Mac, and nothing extra for Linux', async () => {
+    const out = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      fakeClient.get.mockResolvedValueOnce({ sandbox: { ...sandbox, os: 'macos' } });
+      await buildProgram().parseAsync(['sandboxes', 'get', ID_A], { from: 'user' });
+      expect(String(out.mock.calls[0]?.[0])).toMatch(/e2b · market · macOS {2}medium/);
+      out.mockClear();
+      fakeClient.get.mockResolvedValueOnce({ sandbox: { ...sandbox, os: 'linux' } });
+      await buildProgram().parseAsync(['sandboxes', 'get', ID_A], { from: 'user' });
+      expect(String(out.mock.calls[0]?.[0])).not.toContain('macOS');
     } finally {
       out.mockRestore();
     }

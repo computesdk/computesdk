@@ -37,6 +37,7 @@ import {
   type CubicleBaseImage,
   type CubicleBoxSize,
   type CubicleConfig,
+  cubicleSnapshotCapabilities,
 } from './metadata'
 
 export {
@@ -522,9 +523,7 @@ export const cubicle = defineProvider<CubicleSandbox, CubicleConfig, never, Cubi
     },
 
     snapshot: {
-      // Captures rootfs + memory (processes survive), keeps the source Box running,
-      // and survives deletion of the source Box.
-      capabilities: { scope: 'rootfs', memory: true, destroysSource: false },
+      capabilities: cubicleSnapshotCapabilities,
 
       create: async (
         config: CubicleConfig,

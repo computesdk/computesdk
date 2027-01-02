@@ -5,7 +5,7 @@
  */
 
 import { createInstanceSizeManager, createRegionManager } from '@computesdk/provider';
-import type { DeclaredCommandLimit, InstanceSizeManager, LifetimeCapabilities, PauseCapabilities, RegionManager } from '@computesdk/provider';
+import type { DeclaredCommandLimit, InstanceSizeManager, LifetimeCapabilities, PauseCapabilities, RegionManager, SnapshotCapabilities } from '@computesdk/provider';
 
 export interface OpenComputerConfig {
   /** OpenComputer API key - falls back to OPENCOMPUTER_API_KEY. */
@@ -72,6 +72,17 @@ export const opencomputerCommandLimit: DeclaredCommandLimit = { unknown: true, d
 export const opencomputerPauseCapabilities: PauseCapabilities = { memory: false };
 
 /**
+ * What a snapshot keeps (`provider.snapshot.capabilities`); `create({ snapshotId })`
+ * boots a new instance from one.
+ *
+ * `createCheckpoint` saves a `disk_only` checkpoint by default (no memory; `metadata: { kind:
+ * 'full' }` asks for one with memory) and the adapter waits until it is `ready`;
+ * `create({ snapshotId })` forks it through `Sandbox.createFromCheckpoint`, retrying while
+ * OpenComputer's checkpoint index catches up. The source keeps running.
+ */
+export const opencomputerSnapshotCapabilities: SnapshotCapabilities = { scope: 'rootfs', memory: false, destroysSource: false };
+
+/**
  * The provider's declarations for a config, matching `opencomputer(config)`:
  * `sizes`, `regions`, `sandbox.lifetime` and `sandbox.pause`, built the same way `defineProvider`
  * builds them, without the SDK.
@@ -81,11 +92,13 @@ export function opencomputerMetadata(config: OpenComputerConfig = {}): {
   readonly sizes: InstanceSizeManager;
   readonly regions: RegionManager;
   readonly sandbox: { readonly lifetime?: LifetimeCapabilities; readonly pause?: PauseCapabilities; readonly commandLimit?: DeclaredCommandLimit };
+  readonly snapshot?: { readonly capabilities: SnapshotCapabilities };
 } {
   return {
     name: 'opencomputer',
     sizes: createInstanceSizeManager(config),
     regions: createRegionManager(config),
     sandbox: { lifetime: { ...opencomputerLifetime, extendable: false }, pause: opencomputerPauseCapabilities, commandLimit: opencomputerCommandLimit },
+    snapshot: { capabilities: opencomputerSnapshotCapabilities },
   };
 }
