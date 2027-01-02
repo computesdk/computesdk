@@ -33,6 +33,8 @@ A model covers a size when its GPU memory is at least the size's floor, and a si
 | `l40s`, `a6000` | 48 | `mi300x` (AMD) | 192 |
 | | | `mi355x` (AMD) | 288 |
 
+`a10` and `a10g` are separate keys: Modal declares `a10`, Beam declares `a10g` (the AWS A10G). `model: 'a10g'` never matches Modal and `model: 'a10'` never matches Beam; `size: 'gpu-24'` matches both.
+
 ## Spot
 
 Without `spot: true`, a request only boots on GPUs the provider declares it won't take back. A provider that doesn't say either way counts as one that might.
@@ -63,5 +65,6 @@ console.log(sandbox.gpuPlacement);
 | Provider | Models | Per box | Spot | Host |
 | --- | --- | --- | --- | --- |
 | [Modal](../providers/modal.md#gpus) | T4, L4, A10, L40S, A100 40/80, RTX Pro 6000, H100, H200, B200, B300 | 1–8 (A10: 1–4) | every GPU box (spot only) | independent |
+| [Beam](../providers/beam.md#gpus) | T4, L4, A10G, A100 40/80, H100, A6000, RTX 4090, L40S | 1 | on-demand only | independent |
 | [Daytona v0](../providers/daytona.md#gpus) | H100, H200, B200, B300, RTX Pro 6000, RTX 4090/5090, L40S, MI355X | 1–8 | on-demand or spot | independent, up to 16 vCPU / 192 GiB per GPU |
 | [Prime Intellect](../providers/prime-intellect.md#gpus) | A100 80GB, H100, RTX Pro 6000, H200 | 1–8 (account default: 2 GPUs in total; `gpuLimit` narrows the counts) | on-demand (beta) or spot | independent, up to 48 vCPU in total and 196 GiB per GPU |

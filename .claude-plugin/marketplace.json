@@ -7,9 +7,26 @@
   "plugins": [
     {
       "name": "computesdk-router",
-      "source": "./plugins/computesdk-router",
-      "description": "Run code in cloud sandboxes across providers, drive your Actions CI, manage provider keys and read benchmark results.",
-      "version": "0.2.3",
+      "source": "./plugins/computesdk-claude",
+      "description": "Cloud sandboxes for Claude through the ComputeSDK sandbox router: Linux, macOS, Windows and GPU sandboxes, coding agents, live preview URLs, Actions CI runs, provider keys and benchmark results.",
+      "version": "0.3.0",
+      "author": {
+        "name": "ComputeSDK",
+        "url": "https://www.computesdk.com"
+      },
+      "homepage": "https://www.computesdk.com",
+      "repository": "https://github.com/computesdk/computesdk",
+      "license": "MIT",
+      "keywords": [
+        "sandboxes",
+        "cloud-sandboxes",
+        "sandbox-router",
+        "gpu",
+        "agents",
+        "ci",
+        "actions",
+        "mcp"
+      ],
       "category": "development"
     }
   ],

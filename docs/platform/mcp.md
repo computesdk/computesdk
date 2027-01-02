@@ -40,8 +40,14 @@ By hand, per client:
 
 ### Claude
 
-- **Claude (web and desktop):** add ComputeSDK Router from the connectors directory, or go to **Settings → Connectors → Add custom connector** and enter the server URL.
-- **Claude Code:** install the plugin, which adds the server and skills that help Claude use the tools well:
+- **Claude (web and desktop):** add ComputeSDK from the connectors directory, or go to **Settings → Connectors → Add custom connector** and enter the server URL.
+- **Claude Code:** install the **ComputeSDK** plugin (package ID `computesdk-router`), which adds the server and skills that help Claude use the tools well:
+
+  ```
+  /plugin install computesdk-router --marketplace computesdk/computesdk
+  ```
+
+  That one-step form needs Claude Code 2.1.275 or later. On any version, add the marketplace first, then install the plugin:
 
   ```
   /plugin marketplace add computesdk/computesdk
@@ -50,9 +56,11 @@ By hand, per client:
 
   Or add only the server: `claude mcp add --transport http computesdk https://platform.computesdk.com/mcp`
 
+The Claude plugin installs from [`plugins/computesdk-claude`](https://github.com/computesdk/computesdk/tree/main/plugins/computesdk-claude). That folder is a Claude-only package with its own 512×512 `.claude-plugin/icon.png`. Its skills, README, `.mcp.json` and `LICENSE` are synced from the canonical [`plugins/computesdk-router`](https://github.com/computesdk/computesdk/tree/main/plugins/computesdk-router) package, which ChatGPT, Cursor and Devin use. Contributors edit skills and the README in `plugins/computesdk-router/`, then run `node scripts/sync-claude-plugin.mjs`. CI fails a pull request whose copy drifts (`node scripts/sync-claude-plugin.mjs --check`). The Claude directory submission (`claude.ai/directory/manage`) uses the folder `plugins/computesdk-claude`.
+
 ### ChatGPT
 
-Install the **ComputeSDK Router** app from the ChatGPT apps directory. In developer mode you can also add the server URL as a custom MCP app.
+Open [**ComputeSDK** in ChatGPT](https://www.computesdk.com/chatgpt), select **Install**, then **Connect**: sign in and pick the organization to use. In developer mode you can also add the server URL as a custom MCP app.
 
 ### Other MCP clients
 
@@ -89,9 +97,10 @@ Settings changes, provider keys and repo controls also need you to be an org own
 - Hand a coding task to an agent on its own sandbox and follow it (`start_coding_tasks`, `get_coding_task`, `answer_coding_task`, `revise_coding_task`, `get_coding_task_files`, `cancel_coding_task`).
 - An agent is a normal sandbox: its id is its sandbox id, listed and destroyed like any other. The CLI twin is `compute agents`, `compute sandboxes prompt|replies|fleet` and `compute tasks`.
 
-**GPUs**
+**GPUs, macOS and Windows**
 
-- A GPU is an option on a sandbox (`gpuClass` on `POST /api/v1/sandboxes`, pre-GA). `create_sandbox` can't request one yet; the GPU lane's routing is `gpus_get_routing` / `gpus_update_routing`.
+- A GPU is an option on a sandbox, pre-GA and for organizations on the GPU access list: pass `gpuClass` to `create_sandbox`, `plan_sandbox` or `get_quote` (the same field as on `POST /api/v1/sandboxes`). `gpus_get_options` lists the models, counts and prices, and the GPU lane's routing is `gpus_get_routing` / `gpus_update_routing`.
+- macOS and Windows machines are an `os` choice on the same tools (`macos`, `windows`; Linux by default).
 
 **Routing**
 

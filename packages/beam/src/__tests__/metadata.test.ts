@@ -14,6 +14,7 @@ function declarations(
     name: string;
     sizes: { resolve(sizeClass: never, options?: never): unknown };
     regions?: { support(options?: never): unknown; catalog?(): unknown };
+    gpus?: { list(options?: never): unknown; resolve(request: never, options?: never): unknown };
     sandbox?: { lifetime?: unknown; pause?: unknown; concurrentCommands?: unknown; ociImages?: unknown; docker?: unknown };
     snapshot?: { capabilities?: unknown };
   },
@@ -34,6 +35,9 @@ function declarations(
     poolSizes: Object.fromEntries(SIZE_CLASSES.map((sizeClass) => [sizeClass, read(() => built.sizes.resolve(sizeClass as never, { pool: 'p1' } as never))])),
     restoreSizes: Object.fromEntries(SIZE_CLASSES.map((sizeClass) => [sizeClass, read(() => built.sizes.resolve(sizeClass as never, { snapshotId: 'snap' } as never))])),
     regions: read(() => built.regions?.support()),
+    gpus: read(() => built.gpus?.list()),
+    gpuResolve: read(() => built.gpus?.resolve({ model: 'h100' } as never, { sizeClass: 'lg' } as never)),
+    restoreGpus: read(() => built.gpus?.list({ snapshotId: 'snap' } as never)),
     poolRegions: read(() => built.regions?.support({ pool: 'p1' } as never)),
     catalog: read(() => built.regions?.catalog?.()),
     lifetime: read(() => built.sandbox?.lifetime),
